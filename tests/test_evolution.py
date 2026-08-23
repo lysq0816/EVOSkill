@@ -52,12 +52,86 @@ class EvolutionPipelineTests(unittest.TestCase):
             for row_num, row in enumerate(rows, start=2)
         ]
         self.results = {
-            2: evo.EvalResult(2, "否", "", "未命中", 0.1, "{}"),
-            3: evo.EvalResult(3, "是", "B1", "判断为舆情", 0.1, "{}"),
-            4: evo.EvalResult(4, "是", "A4、B0", "标签混淆", 0.1, "{}"),
-            5: evo.EvalResult(5, "否", "【3-4】", "轻度负面", 0.1, "{}"),
+            2: evo.EvalResult(2, "不预警", "", "未命中", 0.1, "{}"),
+            3: evo.EvalResult(3, "预警", "B1", "判断为舆情", 0.1, "{}"),
+            4: evo.EvalResult(4, "预警", "A4、B0", "标签混淆", 0.1, "{}"),
+            5: evo.EvalResult(5, "不预警", "【3-4】", "轻度负面", 0.1, "{}"),
             6: evo.EvalResult(6, "", "", "请求失败", 0.1, "", error="timeout"),
         }
+
+    def test_model_output_contains_labels_only_and_program_derives_warning(self) -> None:
+        user_message = evo.build_user_message("用户：测试对话")
+        system_message = evo.build_model_system_prompt("## A4【服务问题】")
+        self.assertIn('{"判断的标签":[]}', user_message)
+        self.assertNotIn("是否需要预警", user_message)
+        self.assertNotIn("判断的理由", user_message)
+        self.assertIn("你只负责识别命中的标签", system_message)
+        self.assertIn("不要输出“是否预警”", system_message)
+
+        warn, labels, reason = evo.parse_model_output('{"判断的标签":[]}')
+        self.assertEqual(("不预警", ""), (warn, labels))
+        self.assertIn("标签为空", reason)
+
+        warn, labels, reason = evo.parse_model_output(
+            '{"判断的标签":["【3-4分】轻度负面，失望不满"]}'
+        )
+        self.assertEqual(("不预警", "【3-4】"), (warn, labels))
+        self.assertIn("仅命中【3-4】", reason)
+
+        warn, labels, reason = evo.parse_model_output(
+            '{"判断的标签":["【3-4】","B1【舆情】"]}'
+        )
+        self.assertEqual(("预警", "【3-4】，B1"), (warn, labels))
+        self.assertIn("判定为预警", reason)
+
+        # 兼容历史断点，但旧模型的“是否预警/理由”不能覆盖标签派生规则。
+        warn, labels, reason = evo.parse_model_output(
+            '{"是否需要预警":"否","判断的标签":"B1","判断的理由":"旧模型说不预警"}'
+        )
+        self.assertEqual(("预警", "B1"), (warn, labels))
+        self.assertNotIn("旧模型", reason)
+
+        with self.assertRaises(ValueError):
+            evo.parse_model_output('{"是否需要预警":"否"}')
+
+    def test_resume_rewrites_warning_from_saved_labels(self) -> None:
+        self.sheet.cell(2, self.col_map[evo.PRED_WARN_COL], "是")
+        self.sheet.cell(2, self.col_map[evo.PRED_LABEL_COL], "【3-4】")
+        self.sheet.cell(2, self.col_map[evo.REASON_COL], "旧模型理由")
+        result = evo.row_result(self.sheet, self.col_map, 2)
+        assert result is not None
+        self.assertEqual("不预警", result.pred_warn)
+        self.assertEqual("【3-4】", result.pred_label)
+        self.assertIn("程序规则", result.reason)
+
+        self.sheet.cell(3, self.col_map[evo.PRED_WARN_COL], "否")
+        self.sheet.cell(3, self.col_map[evo.PRED_LABEL_COL], "B1")
+        result = evo.row_result(self.sheet, self.col_map, 3)
+        assert result is not None
+        self.assertEqual("预警", result.pred_warn)
+
+    def test_ground_truth_is_locked_in_badcase_governance(self) -> None:
+        self.assertNotIn("标注问题", evo.ATTRIBUTION_TYPES)
+        self.assertNotIn("复核标注", evo.ATTRIBUTION_SYSTEM_PROMPT)
+        self.assertIn("锁定的 Ground Truth", evo.ATTRIBUTION_SYSTEM_PROMPT)
+        self.assertEqual("待人工复核", evo.normalize_attribution("标注问题"))
+        migrated = evo.analysis_from_existing(
+            {"失败归因": "标注问题", "建议动作": "复核标注"}
+        )
+        self.assertEqual("待人工复核", migrated["attribution"])
+        self.assertEqual("人工复核", migrated["action"])
+
+    def test_legacy_reason_header_is_migrated_in_place(self) -> None:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append([evo.INPUT_COL, evo.TRUE_LABEL_COL, evo.LEGACY_REASON_COL])
+        headers = [evo.text(sheet.cell(1, col).value) for col in range(1, 4)]
+        migrated = evo.migrate_legacy_result_headers(sheet, headers)
+        self.assertEqual(evo.REASON_COL, migrated[2])
+        self.assertEqual(evo.REASON_COL, sheet.cell(1, 3).value)
+        col_map = evo.ensure_columns(sheet, migrated, [evo.REASON_COL])
+        self.assertEqual(3, col_map[evo.REASON_COL])
+        self.assertEqual(3, sheet.max_column)
 
     def test_extract_badcases_classifies_warning_and_label_errors(self) -> None:
         badcases = evo.extract_badcases(
@@ -95,6 +169,11 @@ class EvolutionPipelineTests(unittest.TestCase):
         }
         ws.cell(2, header_map["人工归因"], "资料缺口")
         ws.cell(2, header_map["人工备注"], "已由人工确认")
+        self.assertNotIn("人工标签复核", header_map)
+        self.assertEqual(
+            evo.GROUND_TRUTH_LOCKED_DEFAULT,
+            ws.cell(2, header_map["Ground Truth版本"]).value,
+        )
         existing = evo.read_sheet_records(
             self.workbook,
             evo.BADCASE_SHEET,

@@ -7,8 +7,8 @@
    ``--no-cumulative-rounds`` 保持一行一次请求。
 3. 从已有输出文件恢复结果，实现断点续跑；``--rerun-errors`` 可仅重跑错误行。
 4. 使用线程池并发调用 PETA AIClient 暴露的 OpenAI Chat Completions 兼容接口。
-5. 把模型原始文本解析为“是否预警、标准标签、判断理由”，并执行标签归一化：
-   舆情相关写法统一为 B1；仅命中【3-4】时按不预警但保留该标签。
+5. 模型只输出命中的标签；程序完成标签归一化并派生“是否预警”：
+   标签为空或仅命中【3-4】时不预警，其余情况预警。
 6. 把结果写回主数据 Sheet，生成“指标”和“单标签统计”Sheet，并按配置实时保存。
 7. 确定性提取漏预警、误预警、标签漏召、标签误报和请求错误，输出“BadCase分析”。
 8. 可选 ``--analyze-gaps``：归因、聚类并生成“Knowledge Gap”和“候选资料”，
@@ -22,7 +22,7 @@
 
 主要输出
 ========
-- 主数据 Sheet：是否预警、判断的标签、耗时、判断理由、模型原始输出、请求错误。
+- 主数据 Sheet：程序派生的是否预警、模型标签、耗时、规则判定依据、模型原始输出、请求错误。
 - 指标 Sheet：总体 TP/FP/FN/TN、正负样本准召率、错误量和断点进度。
 - 单标签统计 Sheet：每个标签独立计算 TP/FP/FN/TN、精确率和召回率。
 - BadCase分析：逐 Case 的失败类型、模型归因和人工复核字段。
@@ -90,11 +90,22 @@ TRUE_LABEL_COL = "原始标签"
 PRED_WARN_COL = "是否预警"
 PRED_LABEL_COL = "判断的标签"
 ELAPSED_COL = "单条数据的从读取到判别需要时间"
-REASON_COL = "判断的理由"
+REASON_COL = "程序判定依据"
+LEGACY_REASON_COL = "判断的理由"
 
+WARN = "预警"
 NOT_WARN = "不预警"
-YES_VALUES = {"是", "预警", "需要预警", "true", "yes", "1"}
 NO_VALUES = {"否", "不预警", "无需预警", "无", "false", "no", "0"}
+THREE_FOUR_CANONICAL_LABEL = "【3-4】"
+GROUND_TRUTH_LOCKED_DEFAULT = "人工审核版（锁定）"
+MODEL_LABEL_KEYS = ("判断的标签", "标签", "命中标签")
+LABEL_ONLY_OUTPUT_PROTOCOL = """# 跑测输出协议（覆盖提示词中其他输出格式要求）
+你只负责识别命中的标签，不负责判断或输出是否预警。
+完整扫描全部标签；多标签同时命中时必须全部返回，没有命中时返回空数组。
+只输出严格 JSON，不要输出“是否预警”、理由、Markdown 或任何多余字段。
+唯一允许的格式：{"判断的标签":["标签1","标签2"]}
+没有命中时：{"判断的标签":[]}
+"""
 NO_LABEL_VALUES = {
     "",
     "否",
@@ -149,7 +160,6 @@ ATTRIBUTION_TYPES = (
     "标签边界缺口",
     "多轮场景缺口",
     "模型能力问题",
-    "标注问题",
     "数据问题",
     "随机/API问题",
     "待人工复核",
@@ -165,18 +175,19 @@ ATTRIBUTION_SYSTEM_PROMPT = """你是关键词预警系统的 BadCase 归因审�
 2. 标签边界缺口：正反边界或易混标签区分不清。
 3. 多轮场景缺口：必须结合多轮状态变化或证据链，现有资料未明确覆盖。
 4. 模型能力问题：资料已经明确覆盖，模型仍未遵循或推理失败。
-5. 标注问题：人工原始标签疑似错误、缺失或口径不一致。
-6. 数据问题：上下文截断、拼接、字段或样本质量存在问题。
-7. 随机/API问题：请求、解析或随机波动造成，应该重跑而不是补资料。
-8. 待人工复核：证据不足，不能可靠归入以上类别。
+5. 数据问题：上下文截断、拼接、字段或样本质量存在问题。
+6. 随机/API问题：请求、解析或随机波动造成，应该重跑而不是补资料。
+7. 待人工复核：证据不足，不能可靠归入以上类别。
 
+原始标签已经过人工审核，是锁定的 Ground Truth。不得质疑、修改或建议复核原始标签；
+只能分析模型标签相对 Ground Truth 的失败原因。若信息不足，选择“待人工复核”。
 不要为了单个特殊 Case 编造通用规则。候选资料必须忠于当前业务资料和样本证据，不能凭常识扩展标签定义。
 严格输出 JSON 对象，不要输出 Markdown。格式：
 {
   "results": [
     {
       "badcase_id": "原样返回输入ID",
-      "attribution": "八类之一",
+      "attribution": "七类之一",
       "confidence": "高/中/低",
       "gap_type": "新表达/业务场景/标签边界/多轮证据链/Hard Negative/无/待复核",
       "evidence": "归因依据，指出现有资料与样本之间的关系",
@@ -184,7 +195,7 @@ ATTRIBUTION_SYSTEM_PROMPT = """你是关键词预警系统的 BadCase 归因审�
       "common_scene": "可复用的场景概括；不可复用则写无",
       "candidate_knowledge": "仅知识类缺口填写候选资料，其余写无",
       "risk": "新增资料可能造成的误判风险；不补资料则写无",
-      "action": "补资料/补边界/补多轮证据链/不补资料/复核标注/修复数据/重新跑测/人工复核"
+      "action": "补资料/补边界/补多轮证据链/不补资料/修复数据/重新跑测/人工复核"
     }
   ]
 }
@@ -358,6 +369,16 @@ def ensure_columns(ws, headers: list[str], required_cols: list[str]) -> dict[str
     return col_map
 
 
+def migrate_legacy_result_headers(ws: Any, headers: list[str]) -> list[str]:
+    """把旧版“判断的理由”原位迁移为“程序判定依据”，避免断点续跑新增重复列。"""
+    migrated = list(headers)
+    if REASON_COL not in migrated and LEGACY_REASON_COL in migrated:
+        index = migrated.index(LEGACY_REASON_COL)
+        migrated[index] = REASON_COL
+        ws.cell(1, index + 1, REASON_COL)
+    return migrated
+
+
 # =============================================================================
 # 4. 模型 user 消息、客户端创建与原始响应提取
 # =============================================================================
@@ -365,18 +386,23 @@ def ensure_columns(ws, headers: list[str], required_cols: list[str]) -> dict[str
 def build_user_message(dialogue: str) -> str:
     """把一段对话包装成模型 user 消息。
 
-    当前不会折叠或删除重复消息，只附加输出格式要求并原样拼接 dialogue。
+    当前不会折叠或删除重复消息，只附加“仅输出标签”要求并原样拼接 dialogue。
     """
     return (
-        "请根据系统提示词中的全部标签规则，判断下面这段对话是否需要预警。\n"
+        "请根据系统提示词中的全部标签规则，只识别下面对话命中的标签。\n"
         "请完整扫描到最后一句并独立检查全部标签。\n"
-        "如果不属于任何一个标签，则是否需要预警填“否”，判断的标签留空。\n"
-        "输出必须是严格 JSON，不要输出 markdown、解释或多余文字。\n"
-        "JSON 格式如下：\n"
-        "{\"是否需要预警\":\"是/否\",\"判断的标签\":\"需要预警时填写命中的标签，多个用中文逗号分隔；不需要预警时留空\",\"判断的理由\":\"50字以内\"}\n\n"
+        "不要判断或输出是否预警，也不要输出理由。\n"
+        "输出必须是严格 JSON，不要输出 Markdown、解释或多余字段。\n"
+        "命中多个标签：{\"判断的标签\":[\"标签1\",\"标签2\"]}\n"
+        "没有命中标签：{\"判断的标签\":[]}\n\n"
         "对话内容如下：\n"
         f"{dialogue}"
     )
+
+
+def build_model_system_prompt(prompt_text: str) -> str:
+    """在正式标签规则后追加固定的“仅输出标签”系统级协议。"""
+    return f"{prompt_text.rstrip()}\n\n{LABEL_ONLY_OUTPUT_PROTOCOL}"
 
 
 def configure_env(args: argparse.Namespace) -> None:
@@ -476,66 +502,71 @@ def is_no_label_value(value: str) -> bool:
     return any(hint in compact for hint in NO_LABEL_HINTS)
 
 
+def label_value_to_text(value: Any) -> str:
+    """把模型返回的标签字符串或数组转换成统一的多标签文本。"""
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple, set)):
+        labels: list[str] = []
+        for item in value:
+            if isinstance(item, (dict, list, tuple, set)):
+                raise ValueError("判断的标签必须是字符串数组，不能包含嵌套对象。")
+            item_text = text(item)
+            if item_text:
+                labels.append(item_text)
+        return "，".join(labels)
+    if isinstance(value, dict):
+        raise ValueError("判断的标签不能是 JSON 对象。")
+    return text(value)
+
+
+def extract_label_value(payload: Any) -> str:
+    """从新旧模型 JSON 中读取标签；是否预警和理由字段会被忽略。"""
+    if isinstance(payload, dict):
+        for key in MODEL_LABEL_KEYS:
+            if key in payload:
+                return label_value_to_text(payload[key])
+        raise ValueError("模型 JSON 缺少“判断的标签”字段。")
+    if isinstance(payload, (list, tuple, set, str)):
+        return label_value_to_text(payload)
+    raise ValueError("模型标签输出必须是 JSON 对象、数组或字符串。")
+
+
+def derive_warning_from_labels(label: object) -> str:
+    """只根据标签派生预警：空标签或仅【3-4】为“不预警”，其余为“预警”。"""
+    labels = canonical_label_set(text(label))
+    if not labels or labels == {THREE_FOUR_CANONICAL_LABEL}:
+        return NOT_WARN
+    return WARN
+
+
+def warning_rule_reason(label: object) -> str:
+    """生成程序规则说明；该文本不是模型输出。"""
+    canonical = canonicalize_label_text(text(label))
+    if not canonical:
+        return "程序规则：标签为空，判定为不预警"
+    if is_three_four_only_label(canonical):
+        return "程序规则：仅命中【3-4】，判定为不预警"
+    return f"程序规则：命中标签 {canonical}，判定为预警"
+
+
 def parse_model_output(raw: str) -> tuple[str, str, str]:
-    """把模型原始文本解析为“是否预警、标准标签、理由”。
+    """只解析模型标签，再由程序派生“是否预警”和规则依据。
 
-    先尝试严格 JSON，再尝试提取文本中的 JSON；字段不完整时根据有效标签推断是否预警，最后统一标签名称。
+    新协议要求 ``{"判断的标签":[...]}``。为兼容历史断点，也接受旧 JSON，
+    但会完全忽略其中的“是否预警”和“判断理由”。
     """
-    # 第一步：清理 ```json ... ``` 包裹，尽量得到纯 JSON 文本。
     cleaned = strip_json_fence(raw)
-    data: dict[str, Any] | None = None
+    if not cleaned:
+        raise ValueError("模型返回为空，未得到标签 JSON。")
     try:
-        # 优先走严格 JSON；这是提示词要求的标准输出形式。
-        data = json.loads(cleaned)
-    except Exception:
-        # 容错：模型可能在 JSON 前后附加解释，从整段文本中抽取第一个大括号对象。
-        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
-        if match:
-            try:
-                data = json.loads(match.group(0))
-            except Exception:
-                data = None
+        payload = parse_json_value(cleaned)
+    except Exception as exc:
+        raise ValueError("模型未返回可解析的标签 JSON。") from exc
 
-    if isinstance(data, dict):
-        # 兼容历史提示词或不同模型使用的字段别名。
-        warn = text(data.get("是否需要预警") or data.get("是否预警") or data.get("类型"))
-        label = text(data.get("判断的标签") or data.get("标签") or data.get("命中标签"))
-        reason = text(data.get("判断的理由") or data.get("理由") or data.get("原因"))
-    else:
-        # 完全无法解析 JSON 时保留前 100 字作为理由，便于人工定位格式问题。
-        warn = ""
-        label = ""
-        reason = cleaned[:100]
-
-    warn_norm = warn.lower()
-    label_is_empty_or_no_label = is_no_label_value(label)
-    cleaned_is_no_label = is_no_label_value(cleaned)
-    # 第二步：优先相信明确“是/否”；缺失时再根据标签和整段文本推断。
-    if warn in YES_VALUES or warn_norm in YES_VALUES:
-        pred_warn = "是"
-    elif warn in NO_VALUES or warn_norm in NO_VALUES:
-        pred_warn = "否"
-    elif label and not label_is_empty_or_no_label:
-        pred_warn = "是"
-    elif cleaned_is_no_label:
-        pred_warn = "否"
-    elif cleaned:
-        pred_warn = "是"
-        label = label or cleaned
-    else:
-        pred_warn = "否"
-
-    # “预警 + 无标签/不预警”等自相矛盾组合，统一修正为不预警。
-    if pred_warn == "是" and is_no_label_value(label):
-        pred_warn = "否"
-
-    # 第三步：普通不预警结果清空标签；预警结果统一标签编码、别名并去重。
-    # 纯【3-4】需要保留标签的例外，稍后由 parse_model_output_with_three_four_rule 恢复。
-    if pred_warn == "否":
-        label = ""
-    else:
-        label = canonicalize_label_text(label)
-    return pred_warn, label, reason
+    label = canonicalize_label_text(extract_label_value(payload))
+    pred_warn = derive_warning_from_labels(label)
+    return pred_warn, label, warning_rule_reason(label)
 
 
 def is_rate_limit_error(exc: Exception) -> bool:
@@ -1195,6 +1226,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--input", default=str(DEFAULT_INPUT_PATH), help="Input xlsx path.")
     parser.add_argument("--prompt", default=str(DEFAULT_PROMPT_PATH), help="Prompt txt path.")
     parser.add_argument("--output", default="", help="Output xlsx path. If omitted, use model_thinking_roundmode_YYYYMMDD_HHMMSS.xlsx.")
+    parser.add_argument(
+        "--ground-truth-version",
+        default=GROUND_TRUTH_LOCKED_DEFAULT,
+        help="已人工审核并锁定的原始标签版本，写入审计工作表。",
+    )
     parser.add_argument("--app-id", default=os.environ.get("PAAS_APP_APPID") or DEFAULT_APP_ID)
     parser.add_argument("--peta-key-id", default=os.environ.get("PETA_KEY_ID") or os.environ.get("PETA_API_KEY_ID") or DEFAULT_PETA_KEY_ID)
     parser.add_argument(
@@ -1471,12 +1507,8 @@ def close_clients() -> None:
 
 
 # =============================================================================
-# 8. 断点结果读取与“仅【3-4】不预警”特殊口径
+# 8. 断点结果读取与“标签派生是否预警”统一口径
 # =============================================================================
-
-THREE_FOUR_CANONICAL_LABEL = "【3-4】"
-THREE_FOUR_RULE_NOTE = "规则修正：仅命中【3-4】，按不预警处理，但保留【3-4】标签"
-
 
 def is_three_four_only_label(value: object) -> bool:
     """判断模型的最终标签是否仅为【3-4】。
@@ -1494,22 +1526,15 @@ def is_three_four_only_label(value: object) -> bool:
 
 
 def extract_model_label_from_raw(raw: str) -> str:
-    """从模型原始 JSON 中提取标签字段，用于恢复“否 + 仅【3-4】”场景。"""
-    cleaned = strip_json_fence(raw)
-    data: dict[str, Any] | None = None
+    """从新旧模型原始 JSON 中提取并规范化标签。"""
     try:
-        data = json.loads(cleaned)
+        payload = parse_json_value(raw)
     except Exception:
-        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
-        if match:
-            try:
-                data = json.loads(match.group(0))
-            except Exception:
-                data = None
-
-    if not isinstance(data, dict):
         return ""
-    return text(data.get("判断的标签") or data.get("标签") or data.get("命中标签"))
+    try:
+        return canonicalize_label_text(extract_label_value(payload))
+    except Exception:
+        return ""
 
 
 def apply_three_four_only_rule(
@@ -1517,37 +1542,26 @@ def apply_three_four_only_rule(
     pred_label: str,
     reason: str,
 ) -> tuple[str, str, str]:
-    """仅输出【3-4】时，强制改判为不预警，但保留【3-4】标签。"""
-    if is_three_four_only_label(pred_label):
-        reason_text = text(reason)
-        if THREE_FOUR_RULE_NOTE not in reason_text:
-            reason_text = (
-                f"{reason_text}；{THREE_FOUR_RULE_NOTE}"
-                if reason_text
-                else THREE_FOUR_RULE_NOTE
-            )
-        return "否", THREE_FOUR_CANONICAL_LABEL, reason_text
-
-    return pred_warn, pred_label, reason
+    """兼容旧调用名：忽略模型预警/理由，只按标签重新派生结果。"""
+    del pred_warn, reason
+    canonical_label_text = canonicalize_label_text(pred_label)
+    return (
+        derive_warning_from_labels(canonical_label_text),
+        canonical_label_text,
+        warning_rule_reason(canonical_label_text),
+    )
 
 
 def parse_model_output_with_three_four_rule(raw: str) -> tuple[str, str, str]:
-    """解析模型输出，并保留“仅【3-4】但不预警”的标签结果。"""
-    pred_warn, pred_label, reason = parse_model_output(raw)
-
-    # parse_model_output 会在“是否预警=否”时清空标签。
-    # 若模型原始 JSON 明确只给了【3-4】，这里恢复标签并按不预警落表。
-    raw_label = extract_model_label_from_raw(raw)
-    if not pred_label and is_three_four_only_label(raw_label):
-        pred_label = canonicalize_label_text(raw_label) or THREE_FOUR_CANONICAL_LABEL
-
-    return apply_three_four_only_rule(pred_warn, pred_label, reason)
+    """兼容旧函数名：模型只产标签，程序统一派生预警。"""
+    return parse_model_output(raw)
 
 
 def row_result(ws: Any, col_map: dict[str, int], row_num: int) -> EvalResult | None:
     """从 Excel 一行恢复 EvalResult。
 
-    用于断点续跑和已完成判断；读取时也会修正历史结果中的“仅【3-4】”口径。
+    用于断点续跑和已完成判断；读取时会忽略历史模型的预警结论，
+    始终按已保存标签重新派生是否预警。
     """
     pred_warn = text(ws.cell(row_num, col_map[PRED_WARN_COL]).value)
     pred_label = text(ws.cell(row_num, col_map[PRED_LABEL_COL]).value)
@@ -1555,13 +1569,9 @@ def row_result(ws: Any, col_map: dict[str, int], row_num: int) -> EvalResult | N
     raw_output = text(ws.cell(row_num, col_map["模型原始输出"]).value)
 
     if not pred_label and raw_output:
-        raw_warn, raw_label, raw_reason = parse_model_output_with_three_four_rule(raw_output)
-        if is_three_four_only_label(raw_label):
-            pred_warn = raw_warn
-            pred_label = raw_label
-            reason = reason or raw_reason
+        pred_label = extract_model_label_from_raw(raw_output)
 
-    # 兼容断点续跑：已有结果若是“是 + 仅【3-4】”，读取时直接纠正并回写。
+    # 兼容断点续跑：无论历史“是否预警/理由”填了什么，都以标签为唯一依据并回写。
     corrected_warn, corrected_label, corrected_reason = apply_three_four_only_rule(
         pred_warn, pred_label, reason
     )
@@ -1858,11 +1868,12 @@ def canonical_issue_label_set(label: object) -> set[str]:
 
 
 def is_valid_model_decision(result: EvalResult | None) -> bool:
-    """只有成功得到“是/否”判断的结果才进入指标混淆矩阵。"""
+    """只有成功得到标签且程序派生结果一致时才进入指标混淆矩阵。"""
     return bool(
         result is not None
         and not result.error
-        and text(result.pred_warn).strip() in {"是", "否"}
+        and text(result.pred_warn).strip() in {WARN, NOT_WARN}
+        and text(result.pred_warn).strip() == derive_warning_from_labels(result.pred_label)
     )
 
 
@@ -1876,7 +1887,7 @@ def compute_warning_only_accuracy(
     分母：模型主动预警且复核标准可判定的样本量。
 
     原始标签为空表示不应预警的负样本；显式不可判定、请求失败、解析失败
-    或尚未产生有效“是/否”结果的样本不进入分母。
+    或尚未产生有效标签结果的样本不进入分母。
     """
     model_warning_with_label = 0
     model_warning_and_actual_warning = 0
@@ -1898,16 +1909,13 @@ def compute_warning_only_accuracy(
 
 
 def is_effective_warning_label(label: object) -> bool:
-    """统计是否预警时，仅原始标签纯【3-4】按不预警处理。"""
-    value = text(label)
-    if not value or is_not_warning_label(value):
-        return False
-    return not is_three_four_only_label(value)
+    """按统一标签规则判断 Ground Truth 是否属于预警样本。"""
+    return derive_warning_from_labels(label) == WARN
 
 
 def is_effective_warning_result(result: EvalResult) -> bool:
-    """最终是否预警口径；仅【3-4】即使字段异常为“是”也按不预警统计。"""
-    return text(result.pred_warn).strip() == "是" and not is_three_four_only_label(result.pred_label)
+    """最终是否预警完全由模型标签派生，不采信模型或历史字段中的结论。"""
+    return derive_warning_from_labels(result.pred_label) == WARN
 
 
 def compute_metrics_with_warning_only_accuracy(
@@ -2003,12 +2011,12 @@ def compute_metrics_with_warning_only_accuracy(
         "不可判定率": safe_ratio(undeterminable_count, review_total),
         "尚未产生模型结果量": pending_count,
         "无有效模型判断量": invalid_decision_count,
-        "复核标注正样本数": review_positive,
+        "Ground Truth正样本数": review_positive,
         "模型标注正样本数": model_positive,
         "正样本预测正确数": warning_tp,
         "正样本精确率": positive_precision,
         "正样本召回率": positive_recall,
-        "复核标注负样本数": review_negative,
+        "Ground Truth负样本数": review_negative,
         "模型标注负样本数": model_negative,
         "负样本预测正确数": warning_tn,
         "负样本精确率": negative_precision,
@@ -2166,11 +2174,11 @@ def write_metrics_sheet_cross_table(wb: Any, metrics: dict[str, Any]) -> None:
             cell.border = border
 
     # 1）预警正负样本混淆矩阵。
-    style_title(1, "1. 预警准召率（只判断是否应该预警）")
-    write_header(2, ["复核标注状态 / 模型标注结果", "模型标注正样本（应该预警）", "模型标注负样本（不应该预警）", "合计"])
+    style_title(1, "1. 预警准召率（由标签规则派生）")
+    write_header(2, ["Ground Truth / 程序派生结果", "程序派生正样本（预警）", "程序派生负样本（不预警）", "合计"])
     confusion_rows = [
-        ["复核标注正样本（应该预警）", true_positive, false_negative, true_positive + false_negative],
-        ["复核标注负样本（不应该预警）", false_positive, true_negative, false_positive + true_negative],
+        ["Ground Truth正样本（应该预警）", true_positive, false_negative, true_positive + false_negative],
+        ["Ground Truth负样本（不应该预警）", false_positive, true_negative, false_positive + true_negative],
         ["合计", true_positive + false_positive, false_negative + true_negative, true_positive + false_positive + false_negative + true_negative],
     ]
     for row_idx, values in enumerate(confusion_rows, start=3):
@@ -2185,10 +2193,10 @@ def write_metrics_sheet_cross_table(wb: Any, metrics: dict[str, Any]) -> None:
     style_title(7, "2. 正负样本指标")
     write_header(8, ["指标", "数值", "计算方式", "说明"])
     warning_metric_rows = [
-        ("正样本精确率", metrics["正样本精确率"], "TP / (TP + FP)", "模型认为应该预警的样本中，复核也认为应该预警的比例"),
-        ("正样本召回率", metrics["正样本召回率"], "TP / (TP + FN)", "复核认为应该预警的样本中，被模型成功预警的比例"),
-        ("负样本精确率", metrics["负样本精确率"], "TN / (TN + FN)", "模型认为不应预警的样本中，复核也认为不应预警的比例"),
-        ("负样本召回率", metrics["负样本召回率"], "TN / (TN + FP)", "复核认为不应预警的样本中，被模型正确放过的比例"),
+        ("正样本精确率", metrics["正样本精确率"], "TP / (TP + FP)", "程序根据模型标签判为预警的样本中，Ground Truth也应预警的比例"),
+        ("正样本召回率", metrics["正样本召回率"], "TP / (TP + FN)", "Ground Truth应预警的样本中，被模型标签覆盖并派生为预警的比例"),
+        ("负样本精确率", metrics["负样本精确率"], "TN / (TN + FN)", "程序根据模型标签判为不预警的样本中，Ground Truth也不预警的比例"),
+        ("负样本召回率", metrics["负样本召回率"], "TN / (TN + FP)", "Ground Truth不预警的样本中，被程序正确判为不预警的比例"),
         ("不可判定率", metrics["不可判定率"], "不可判定数 / 总复核数", "显式不可判定样本单独统计，不进入 TP/FP/FN/TN"),
     ]
     for row_idx, values in enumerate(warning_metric_rows, start=9):
@@ -2207,22 +2215,22 @@ def write_metrics_sheet_cross_table(wb: Any, metrics: dict[str, Any]) -> None:
         ("可判定复核样本量", metrics["可判定复核样本量"], "总复核数 - 不可判定数", ""),
         ("可判定复核正样本总数", metrics["可判定复核正样本总数"], "可判定样本中应该预警的数量", "包含尚未完成或请求错误的任务"),
         ("可判定复核负样本总数", metrics["可判定复核负样本总数"], "可判定样本中不应该预警的数量", "空原始标签计入负样本"),
-        ("参与预警指标有效样本量", metrics["参与预警指标有效样本量"], "TP + FP + FN + TN", "只纳入已产出有效是/否结果的可判定样本"),
-        ("复核标注正样本数（有效结果口径）", metrics["复核标注正样本数"], "TP + FN", "对应混淆矩阵正样本行合计"),
-        ("模型标注正样本数", metrics["模型标注正样本数"], "TP + FP", "对应混淆矩阵模型正样本列合计"),
-        ("正样本预测正确数（TP）", metrics["正样本预测正确数"], "复核和模型均认为应该预警", ""),
-        ("复核标注负样本数（有效结果口径）", metrics["复核标注负样本数"], "TN + FP", "对应混淆矩阵负样本行合计"),
-        ("模型标注负样本数", metrics["模型标注负样本数"], "TN + FN", "对应混淆矩阵模型负样本列合计"),
-        ("负样本预测正确数（TN）", metrics["负样本预测正确数"], "复核和模型均认为不应该预警", ""),
+        ("参与预警指标有效样本量", metrics["参与预警指标有效样本量"], "TP + FP + FN + TN", "只纳入已产出有效标签并成功派生预警结果的可判定样本"),
+        ("Ground Truth正样本数（有效结果口径）", metrics["Ground Truth正样本数"], "TP + FN", "对应混淆矩阵正样本行合计"),
+        ("程序派生正样本数", metrics["模型标注正样本数"], "TP + FP", "对应混淆矩阵程序派生正样本列合计"),
+        ("正样本预测正确数（TP）", metrics["正样本预测正确数"], "Ground Truth与程序派生结果均为预警", ""),
+        ("Ground Truth负样本数（有效结果口径）", metrics["Ground Truth负样本数"], "TN + FP", "对应混淆矩阵负样本行合计"),
+        ("程序派生负样本数", metrics["模型标注负样本数"], "TN + FN", "对应混淆矩阵程序派生负样本列合计"),
+        ("负样本预测正确数（TN）", metrics["负样本预测正确数"], "Ground Truth与程序派生结果均为不预警", ""),
         ("空原始标签按负样本计数量", metrics["空原始标签按负样本计数量"], "原始标签为空的样本量", "按照图示口径：不包含标签即代表不应该预警"),
         ("不可判定样本量", metrics["不可判定样本量"], "显式标注不可判定/无法判断/待确认等", "不进入混淆矩阵"),
         ("尚未产生模型结果量", metrics["尚未产生模型结果量"], "当前没有任何模型结果的行", "断点保存期间不按漏报计算"),
-        ("无有效模型判断量", metrics["无有效模型判断量"], "请求错误、解析失败或没有有效是/否结果", "不进入混淆矩阵"),
+        ("无有效模型判断量", metrics["无有效模型判断量"], "请求错误、标签 JSON 解析失败或无法派生预警结果", "不进入混淆矩阵"),
         ("请求或解析失败量", metrics["请求或解析失败量"], "请求错误字段非空", "可重跑后重新计算"),
-        ("误预警量（FP）", metrics["误预警量"], "复核负样本且模型预警", ""),
-        ("漏预警量（FN）", metrics["漏预警量"], "复核正样本且模型不预警", ""),
-        ("预警且标签完整覆盖量", metrics["判断预警且标签命中样本量"], "复核正样本、模型预警且复核标签均被模型覆盖", "【3-4】仍参与标签覆盖判断"),
-        ("预警标签召回率", metrics["预警标签召回率"], "预警且标签完整覆盖量 / 复核标注正样本数", "比只判断是否预警更严格"),
+        ("误预警量（FP）", metrics["误预警量"], "Ground Truth负样本但程序派生为预警", ""),
+        ("漏预警量（FN）", metrics["漏预警量"], "Ground Truth正样本但程序派生为不预警", ""),
+        ("预警且标签完整覆盖量", metrics["判断预警且标签命中样本量"], "Ground Truth正样本、程序派生为预警且Ground Truth标签均被模型覆盖", "【3-4】仍参与标签覆盖判断"),
+        ("预警标签召回率", metrics["预警标签召回率"], "预警且标签完整覆盖量 / Ground Truth正样本数", "比只判断是否预警更严格"),
         ("从第一条请求开始到最后一条结束总耗时（秒）", metrics["从第一条请求开始到最后一条结束总耗时（秒）"], "墙钟时间", ""),
     ]
     other_start = 17
@@ -2376,13 +2384,13 @@ BADCASE_HEADERS = [
     "业务线",
     "累计轮次",
     "BadCase类型",
-    "原始标签",
-    "模型是否预警",
+    "Ground Truth标签",
+    "程序派生是否预警",
     "模型标签",
     "漏召标签",
     "误报标签",
     "给模型的输入对话",
-    "模型判断理由",
+    "程序判定依据",
     "模型原始输出",
     "请求错误",
     "失败归因",
@@ -2399,7 +2407,7 @@ BADCASE_HEADERS = [
     "分析版本",
     "原始归因JSON",
     "人工归因",
-    "人工标签复核",
+    "Ground Truth版本",
     "人工备注",
 ]
 
@@ -2446,7 +2454,7 @@ CANDIDATE_HEADERS = [
     "资料版本",
 ]
 
-BADCASE_MANUAL_HEADERS = ("人工归因", "人工标签复核", "人工备注")
+BADCASE_MANUAL_HEADERS = ("人工归因", "人工备注")
 CANDIDATE_MANUAL_HEADERS = ("是否采纳", "审核人", "审核备注", "资料版本")
 
 
@@ -2604,7 +2612,7 @@ def default_badcase_analysis(case: BadCaseRecord, analysis_version: str) -> dict
             "attribution": "随机/API问题",
             "confidence": "高",
             "gap_type": "无",
-            "evidence": case.request_error or "模型未返回可解析的有效是/否判断。",
+            "evidence": case.request_error or "模型未返回可解析的有效标签 JSON。",
             "knowledge_coverage": "不适用",
             "common_scene": "无",
             "candidate_knowledge": "无",
@@ -2635,7 +2643,7 @@ def default_badcase_analysis(case: BadCaseRecord, analysis_version: str) -> dict
 def analysis_from_existing(record: dict[str, str]) -> dict[str, str]:
     """把已有 BadCase Sheet 的中文列恢复成内部分析字段。"""
     return {
-        "attribution": record.get("失败归因", ""),
+        "attribution": normalize_attribution(record.get("失败归因", "")),
         "confidence": record.get("归因置信度", ""),
         "gap_type": record.get("知识缺口类别", ""),
         "evidence": record.get("归因依据", ""),
@@ -2643,7 +2651,7 @@ def analysis_from_existing(record: dict[str, str]) -> dict[str, str]:
         "common_scene": record.get("共性场景", ""),
         "candidate_knowledge": record.get("单Case候选资料", ""),
         "risk": record.get("误判风险", ""),
-        "action": record.get("建议动作", ""),
+        "action": normalize_attribution_action(record.get("建议动作", "")),
         "analysis_status": record.get("分析状态", ""),
         "analysis_error": record.get("分析错误", ""),
         "analysis_version": record.get("分析版本", ""),
@@ -2708,8 +2716,9 @@ def write_badcase_sheet(
     badcases: list[BadCaseRecord],
     analysis_by_id: dict[str, dict[str, str]],
     existing_rows: dict[str, dict[str, str]],
+    ground_truth_version: str = GROUND_TRUTH_LOCKED_DEFAULT,
 ) -> None:
-    """重建 BadCase 分析 Sheet，同时保留人工复核列。"""
+    """重建 BadCase 分析 Sheet，同时保留人工归因和备注。"""
     if BADCASE_SHEET in wb.sheetnames:
         del wb[BADCASE_SHEET]
     ws = wb.create_sheet(BADCASE_SHEET)
@@ -2749,7 +2758,7 @@ def write_badcase_sheet(
             analysis.get("analysis_version", ""),
             analysis.get("raw_analysis", ""),
             old.get("人工归因", ""),
-            old.get("人工标签复核", "待复核"),
+            text(ground_truth_version) or GROUND_TRUTH_LOCKED_DEFAULT,
             old.get("人工备注", ""),
         ]
         ws.append(row_values)
@@ -2757,12 +2766,13 @@ def write_badcase_sheet(
     widths = {
         "BadCase ID": 23,
         "BadCase类型": 18,
-        "原始标签": 22,
+        "Ground Truth标签": 22,
+        "Ground Truth版本": 22,
         "模型标签": 22,
         "漏召标签": 20,
         "误报标签": 20,
         "给模型的输入对话": 72,
-        "模型判断理由": 36,
+        "程序判定依据": 42,
         "模型原始输出": 42,
         "请求错误": 32,
         "归因依据": 45,
@@ -2776,7 +2786,7 @@ def write_badcase_sheet(
     }
     long_headers = {
         "给模型的输入对话",
-        "模型判断理由",
+        "程序判定依据",
         "模型原始输出",
         "请求错误",
         "归因依据",
@@ -2793,12 +2803,6 @@ def write_badcase_sheet(
     ws.column_dimensions[get_column_letter(header_map["模型原始输出"])].hidden = True
     ws.column_dimensions[get_column_letter(header_map["原始归因JSON"])].hidden = True
     add_list_validation(ws, header_map, "人工归因", list(ATTRIBUTION_TYPES))
-    add_list_validation(
-        ws,
-        header_map,
-        "人工标签复核",
-        ["待复核", "标签正确", "标签错误", "标签不完整", "无法确认"],
-    )
 
     if ws.max_row >= 2:
         case_col = get_column_letter(header_map["BadCase类型"])
@@ -3019,8 +3023,6 @@ def normalize_attribution(value: object) -> str:
         "modelcapability": "模型能力问题",
         "capabilitylimit": "模型能力问题",
         "模型能力问题": "模型能力问题",
-        "annotationissue": "标注问题",
-        "标注问题": "标注问题",
         "dataissue": "数据问题",
         "数据问题": "数据问题",
         "apiissue": "随机/API问题",
@@ -3045,15 +3047,31 @@ def normalize_confidence(value: object) -> str:
     return "低"
 
 
+def normalize_attribution_action(value: object) -> str:
+    """限制归因建议动作，旧版涉及修改 Ground Truth 的动作统一转人工复核。"""
+    action = text(value) or "人工复核"
+    allowed_actions = {
+        "补资料",
+        "补边界",
+        "补多轮证据链",
+        "不补资料",
+        "修复数据",
+        "重新跑测",
+        "人工复核",
+    }
+    return action if action in allowed_actions else "人工复核"
+
+
 def badcase_payload(case: BadCaseRecord, max_dialogue_chars: int) -> dict[str, Any]:
     """构造归因模型所需的最小、脱离 Excel 的 Case 数据。"""
     return {
         "badcase_id": case.badcase_id,
         "case_types": case.case_types,
         "target_labels": case.target_labels,
-        "true_label": case.true_label,
-        "pred_warn": case.pred_warn,
-        "pred_label": case.pred_label,
+        "ground_truth_label": case.true_label,
+        "ground_truth_status": "已人工审核并锁定",
+        "derived_warning": case.pred_warn,
+        "model_labels": case.pred_label,
         "missing_labels": case.missing_labels,
         "extra_labels": case.extra_labels,
         "business_line": case.business_line,
@@ -3073,6 +3091,7 @@ def normalized_attribution_item(
     candidate = text(item.get("candidate_knowledge") or item.get("候选资料"))
     if not knowledge_related:
         candidate = "无"
+    action = normalize_attribution_action(item.get("action") or item.get("建议动作"))
     return {
         "attribution": attribution,
         "confidence": normalize_confidence(item.get("confidence") or item.get("置信度")),
@@ -3084,7 +3103,7 @@ def normalized_attribution_item(
         "common_scene": text(item.get("common_scene") or item.get("共性场景")) or "无",
         "candidate_knowledge": candidate or "无",
         "risk": text(item.get("risk") or item.get("误判风险")) or "无",
-        "action": text(item.get("action") or item.get("建议动作")) or "人工复核",
+        "action": action,
         "analysis_status": "已完成",
         "analysis_error": "",
         "analysis_version": analysis_version,
@@ -3226,8 +3245,9 @@ def cluster_case_payload(
         "badcase_id": case.badcase_id,
         "target_labels": case.target_labels,
         "case_types": case.case_types,
-        "true_label": case.true_label,
-        "pred_label": case.pred_label,
+        "ground_truth_label": case.true_label,
+        "ground_truth_status": "已人工审核并锁定",
+        "model_labels": case.pred_label,
         "missing_labels": case.missing_labels,
         "extra_labels": case.extra_labels,
         "business_line": case.business_line,
@@ -3662,6 +3682,11 @@ def write_evolution_summary_sheet(
     )
     rows = [
         ("生成时间", generated_at, "本次资料迭代产物生成时间"),
+        (
+            "Ground Truth版本",
+            text(getattr(args, "ground_truth_version", "")) or GROUND_TRUTH_LOCKED_DEFAULT,
+            "原始标签已人工审核并锁定，模型无权修改",
+        ),
         ("关键词预警模型", args.model, "原跑测使用的模型"),
         ("资料分析模型", analysis_args.model, "归因与聚类使用的模型"),
         ("是否启用模型归因", "是" if args.analyze_gaps else "否", "未启用时只做确定性 BadCase 提取"),
@@ -3686,8 +3711,8 @@ def write_evolution_summary_sheet(
         ("聚类错误", "\n".join(cluster_errors), "失败批次不会阻止其他批次输出"),
         (
             "安全边界",
-            "模型只生成候选资料，不会写入正式提示词或 knowledge 目录。",
-            "必须在‘候选资料’Sheet 人工审核后再采纳",
+            "原始标签锁定；模型只输出标签和候选资料，不会写入正式提示词或 knowledge 目录。",
+            "只审核归因与候选资料，必须回归验证后再采纳",
         ),
     ]
     for row in rows:
@@ -3739,6 +3764,9 @@ def run_knowledge_evolution_pipeline(
         analyze_gaps=args.analyze_gaps,
         force=args.gap_force,
     )
+    ground_truth_version = (
+        text(getattr(args, "ground_truth_version", "")) or GROUND_TRUTH_LOCKED_DEFAULT
+    )
 
     def save_badcase_checkpoint() -> None:
         write_badcase_sheet(
@@ -3746,6 +3774,7 @@ def run_knowledge_evolution_pipeline(
             badcases,
             analysis_by_id,
             existing_badcase_rows,
+            ground_truth_version,
         )
         output_path.parent.mkdir(parents=True, exist_ok=True)
         wb.save(output_path)
@@ -3777,6 +3806,7 @@ def run_knowledge_evolution_pipeline(
         badcases,
         analysis_by_id,
         existing_badcase_rows,
+        ground_truth_version,
     )
     write_gap_sheet(wb, clusters)
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -3938,13 +3968,14 @@ def disable_thinking_config_for_run(args: argparse.Namespace, exc: Exception) ->
 def create_completion(client: Any, args: argparse.Namespace, prompt_text: str, task: RowTask) -> Any:
     """构造并发送一条大模型请求。
 
-    system 为提示词文件，user 为包装后的对话；合并采样和思考参数后，调用 OpenAI Chat Completions 兼容接口。
+    system 为标签规则加固定的“仅输出标签”协议，user 为包装后的对话；
+    合并采样和思考参数后，调用 OpenAI Chat Completions 兼容接口。
     """
-    # system 放完整提示词；user 放固定格式要求和本任务的累计对话。
+    # 在同一条 system 消息末尾追加输出协议，覆盖正式提示词中可能残留的旧输出格式。
     kwargs: dict[str, Any] = {
         "model": args.model,
         "messages": [
-            {"role": "system", "content": prompt_text},
+            {"role": "system", "content": build_model_system_prompt(prompt_text)},
             {"role": "user", "content": build_user_message(task.dialogue)},
         ],
     }
@@ -4220,6 +4251,7 @@ def main() -> int:
     ws = data_sheet(wb)
     max_row, max_col = used_bounds(ws)
     headers = [text(ws.cell(1, col).value) for col in range(1, max_col + 1)]
+    headers = migrate_legacy_result_headers(ws, headers)
 
     # 主数据 Sheet 的基础输出列。不存在的列会由 ensure_columns() 追加到表尾。
     required_output_cols = [

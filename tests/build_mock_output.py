@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 from pathlib import Path
 import sys
 
@@ -31,9 +32,44 @@ def main() -> int:
     sheet = evo.data_sheet(workbook)
     max_row, max_col = evo.used_bounds(sheet)
     headers = [evo.text(sheet.cell(1, col).value) for col in range(1, max_col + 1)]
+    headers = evo.migrate_legacy_result_headers(sheet, headers)
     col_map = {name: index + 1 for index, name in enumerate(headers) if name}
     tasks = evo.collect_tasks(sheet, col_map, max_row, 0)
+    legacy_results = evo.collect_results(sheet, col_map, tasks)
+
+    # 把旧样例转换成新版真实返回格式：模型原始输出只有标签 JSON。
+    for task in tasks:
+        legacy = legacy_results.get(task.row_num)
+        if legacy is None or legacy.error:
+            continue
+        labels = evo.split_labels(evo.canonicalize_label_text(legacy.pred_label))
+        raw = json.dumps({"判断的标签": labels}, ensure_ascii=False)
+        pred_warn, pred_label, reason = evo.parse_model_output(raw)
+        evo.write_result(
+            sheet,
+            col_map,
+            evo.EvalResult(
+                task.row_num,
+                pred_warn,
+                pred_label,
+                reason,
+                legacy.elapsed,
+                raw,
+            ),
+        )
     results = evo.collect_results(sheet, col_map, tasks)
+    output_path = Path(cli.output)
+
+    # 用当前代码重建指标表，避免样例输入中残留旧版“模型输出是否预警”口径。
+    evo.save_checkpoint(
+        workbook,
+        output_path,
+        tasks,
+        results,
+        previous_elapsed=0.0,
+        current_started=None,
+        current_completed_count=0,
+    )
 
     args = argparse.Namespace(
         no_badcase_export=False,
@@ -107,7 +143,7 @@ def main() -> int:
             results,
             args,
             Path(cli.prompt).read_text(encoding="utf-8"),
-            Path(cli.output),
+            output_path,
         )
     finally:
         evo.call_structured_model = original

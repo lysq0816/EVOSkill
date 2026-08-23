@@ -83,21 +83,28 @@ def main() -> int:
         gap_force=True,
         gap_batch_size=15,
         gap_max_dialogue_chars=4000,
+        gap_confidence_review_threshold=80,
+        no_gap_confidence_review=False,
     )
 
     def fake_structured_model(_args, system_prompt, payload, purpose):
         if "BadCase归因" in purpose:
             results_payload = []
+            knowledge_quote = payload["current_knowledge"][:80]
             for item in payload["badcases"]:
                 is_false_positive = "误预警" in item["case_types"]
+                target_labels = "、".join(item["target_labels"]) or "目标标签"
                 results_payload.append(
                     {
                         "badcase_id": item["badcase_id"],
                         "attribution": "标签边界缺口" if is_false_positive else "资料缺口",
-                        "confidence": "高",
                         "gap_type": "Hard Negative" if is_false_positive else "新表达",
-                        "evidence": "离线 Mock：现有示例资料未覆盖该模式。",
-                        "knowledge_coverage": "离线 Mock，待人工核对正式资料。",
+                        "evidence": f"离线 Mock：现有示例资料未覆盖 {target_labels} 的该模式。",
+                        "knowledge_coverage": f"离线 Mock：当前资料未覆盖 {target_labels} 的该模式。",
+                        "dialogue_quote": item["dialogue"],
+                        "knowledge_quote": knowledge_quote,
+                        "alternative_causes": [],
+                        "missing_information": [],
                         "common_scene": "用户表达公开传播意图，或普通咨询被误判。",
                         "candidate_knowledge": "离线 Mock 候选内容，不可直接用于生产。",
                         "risk": "可能把普通投诉或咨询误判为目标标签。",
@@ -105,6 +112,22 @@ def main() -> int:
                     }
                 )
             return {"results": results_payload}, "{}"
+
+        if "归因置信度复核" in purpose:
+            return (
+                {
+                    "results": [
+                        {
+                            "badcase_id": item["badcase"]["badcase_id"],
+                            "agreement": "一致",
+                            "recommended_attribution": item["initial_analysis"]["attribution"],
+                            "evidence": "离线 Mock：对话引用、资料引用和主要归因一致。",
+                        }
+                        for item in payload["review_cases"]
+                    ]
+                },
+                "{}",
+            )
 
         if "Knowledge Gap聚类" in purpose:
             ids = [item["badcase_id"] for item in payload["badcases"]]

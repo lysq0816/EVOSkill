@@ -187,6 +187,28 @@ class EvolutionPipelineTests(unittest.TestCase):
         self.assertEqual("资料缺口", rebuilt.cell(2, rebuilt_headers["人工归因"]).value)
         self.assertEqual("已由人工确认", rebuilt.cell(2, rebuilt_headers["人工备注"]).value)
 
+    def test_audit_text_starting_with_equals_is_not_written_as_formula(self) -> None:
+        badcases = evo.extract_badcases(
+            self.sheet,
+            self.col_map,
+            self.tasks,
+            self.results,
+        )
+        analyses = {
+            case.badcase_id: evo.default_badcase_analysis(case, "GE-test")
+            for case in badcases
+        }
+        first_case = badcases[0]
+        analyses[first_case.badcase_id]["knowledge_quote"] = "===== 资料标题 ====="
+        evo.write_badcase_sheet(self.workbook, badcases, analyses, {})
+        ws = self.workbook[evo.BADCASE_SHEET]
+        header_map = {
+            ws.cell(1, col).value: col for col in range(1, ws.max_column + 1)
+        }
+        cell = ws.cell(2, header_map["资料证据引用"])
+        self.assertNotEqual("f", cell.data_type)
+        self.assertEqual("'===== 资料标题 =====", cell.value)
+
     def test_gap_cluster_recalculates_support_and_governance(self) -> None:
         badcases = evo.extract_badcases(
             self.sheet,
@@ -242,8 +264,25 @@ class EvolutionPipelineTests(unittest.TestCase):
             for case in badcases
         }
         checkpoints: list[int] = []
+        purposes: list[str] = []
 
         def fake_call(_args, _system_prompt, payload, purpose):
+            purposes.append(purpose)
+            if "归因置信度复核" in purpose:
+                return (
+                    {
+                        "results": [
+                            {
+                                "badcase_id": item["badcase"]["badcase_id"],
+                                "agreement": "一致",
+                                "recommended_attribution": "资料缺口",
+                                "evidence": "引用与归因一致",
+                            }
+                            for item in payload["review_cases"]
+                        ]
+                    },
+                    "{}",
+                )
             self.assertIn("BadCase归因", purpose)
             return (
                 {
@@ -253,7 +292,12 @@ class EvolutionPipelineTests(unittest.TestCase):
                             "attribution": "knowledge_gap",
                             "confidence": "high",
                             "gap_type": "新表达",
-                            "evidence": "现有资料未覆盖",
+                            "evidence": "现有资料未覆盖 B1 的该表达",
+                            "dialogue_quote": item["dialogue"],
+                            "knowledge_quote": "当前资料",
+                            "knowledge_coverage": "当前资料尚未覆盖 B1 的该表达",
+                            "alternative_causes": [],
+                            "missing_information": [],
                             "candidate_knowledge": "候选规则",
                             "action": "补资料",
                         }
@@ -283,7 +327,87 @@ class EvolutionPipelineTests(unittest.TestCase):
         ]
         self.assertEqual(3, len(analyzed))
         self.assertTrue(all(item["attribution"] == "资料缺口" for item in analyzed))
+        self.assertTrue(all(item["confidence"] == "高" for item in analyzed))
+        self.assertTrue(all(item["confidence_score"] == 100 for item in analyzed))
+        self.assertTrue(
+            all(item["verification_agreement"] == "一致" for item in analyzed)
+        )
+        self.assertEqual(2, sum("BadCase归因" in item for item in purposes))
+        self.assertEqual(2, sum("归因置信度复核" in item for item in purposes))
         self.assertEqual(2, len(checkpoints))
+
+    def test_confidence_score_uses_evidence_and_competing_causes(self) -> None:
+        badcases = evo.extract_badcases(
+            self.sheet,
+            self.col_map,
+            self.tasks,
+            self.results,
+        )
+        case = next(item for item in badcases if item.row_num == 2)
+        analysis = evo.normalized_attribution_item(
+            {
+                "attribution": "资料缺口",
+                "confidence": "high",
+                "gap_type": "新表达",
+                "evidence": "资料未覆盖 B1 的公开传播表达",
+                "knowledge_coverage": "当前资料未覆盖该表达",
+                "dialogue_quote": "我要曝光这件事",
+                "knowledge_quote": "不存在的资料引用",
+                "alternative_causes": ["模型能力问题"],
+                "missing_information": ["缺少更早轮次"],
+                "candidate_knowledge": "候选规则",
+                "action": "补资料",
+            },
+            "GE-test",
+            case,
+            "当前资料只有基础定义",
+            1000,
+        )
+        self.assertEqual(60, analysis["confidence_score"])
+        self.assertEqual("中", analysis["confidence"])
+        self.assertIn("原因唯一性 10/20", analysis["confidence_basis"])
+        self.assertIn("总分 60/100", analysis["confidence_basis"])
+
+    def test_disagreeing_verifier_caps_confidence_at_low(self) -> None:
+        badcases = evo.extract_badcases(
+            self.sheet,
+            self.col_map,
+            self.tasks,
+            self.results,
+        )
+        case = next(item for item in badcases if item.row_num == 2)
+        analysis = evo.normalized_attribution_item(
+            {
+                "attribution": "资料缺口",
+                "gap_type": "新表达",
+                "evidence": "资料未覆盖 B1 的公开传播表达",
+                "knowledge_coverage": "当前资料未覆盖 B1 的该表达",
+                "dialogue_quote": "我要曝光这件事",
+                "knowledge_quote": "当前资料",
+                "alternative_causes": [],
+                "missing_information": [],
+                "candidate_knowledge": "候选规则",
+                "action": "补资料",
+            },
+            "GE-test",
+            case,
+            "当前资料只有 B1 基础定义",
+            1000,
+        )
+        evo.apply_verification_result(
+            case,
+            analysis,
+            {
+                "agreement": "不一致",
+                "recommended_attribution": "模型能力问题",
+                "evidence": "资料已经覆盖，首次归因不成立",
+            },
+            "当前资料只有 B1 基础定义",
+            1000,
+        )
+        self.assertEqual(59, analysis["confidence_score"])
+        self.assertEqual("低", analysis["confidence"])
+        self.assertIn("最终分数上限为 59", analysis["confidence_basis"])
 
     def test_pipeline_without_model_exports_review_sheets(self) -> None:
         args = SimpleNamespace(

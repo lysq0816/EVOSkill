@@ -29,6 +29,7 @@ class EvolutionPipelineTests(unittest.TestCase):
             "业务线",
             evo.INPUT_COL,
             evo.TRUE_LABEL_COL,
+            "人工标注理由",
             evo.PRED_WARN_COL,
             evo.PRED_LABEL_COL,
             evo.ELAPSED_COL,
@@ -38,17 +39,23 @@ class EvolutionPipelineTests(unittest.TestCase):
         ]
         self.sheet.append(self.headers)
         rows = [
-            ["k1", "酒店", "用户：我要曝光这件事", "B1"],
-            ["k2", "酒店", "用户：正常咨询订单", ""],
-            ["k3", "机票", "用户：客服服务差并准备公开投诉", "A4、B1"],
-            ["k4", "火车", "用户：有点失望", "【3-4】"],
-            ["k5", "酒店", "用户：仍未解决", "B0"],
+            ["k1", "酒店", "用户：我要曝光这件事", "B1", "用户明确表达公开传播意图。"],
+            ["k2", "酒店", "用户：正常咨询订单", "", "普通咨询，不含预警证据。"],
+            ["k3", "机票", "用户：客服服务差并准备公开投诉", "A4、B1", "服务问题并包含公开投诉意图。"],
+            ["k4", "火车", "用户：有点失望", "【3-4】", "只有轻度失望。"],
+            ["k5", "酒店", "用户：仍未解决", "B0", "问题持续未解决。"],
         ]
         for row in rows:
             self.sheet.append(row)
         self.col_map = {name: index + 1 for index, name in enumerate(self.headers)}
         self.tasks = [
-            evo.RowTask(row_num=row_num, index=row_num - 1, dialogue=row[2], true_label=row[3])
+            evo.RowTask(
+                row_num=row_num,
+                index=row_num - 1,
+                dialogue=row[2],
+                true_label=row[3],
+                annotation_reason=row[4],
+            )
             for row_num, row in enumerate(rows, start=2)
         ]
         self.results = {
@@ -109,6 +116,135 @@ class EvolutionPipelineTests(unittest.TestCase):
         result = evo.row_result(self.sheet, self.col_map, 3)
         assert result is not None
         self.assertEqual(evo.WARN, result.pred_warn)
+
+    def test_annotation_reason_is_collected_but_not_sent_to_label_model(self) -> None:
+        tasks = evo.collect_tasks(self.sheet, self.col_map, self.sheet.max_row, 0)
+        self.assertEqual("用户明确表达公开传播意图。", tasks[0].annotation_reason)
+
+        captured: dict[str, object] = {}
+
+        class FakeCompletions:
+            def create(self, **kwargs):
+                captured.update(kwargs)
+                return object()
+
+        client = SimpleNamespace(
+            openai=SimpleNamespace(
+                chat=SimpleNamespace(completions=FakeCompletions())
+            )
+        )
+        original_sampling = evo.build_sampling_request_kwargs
+        original_thinking = evo.build_thinking_request_kwargs
+        evo.build_sampling_request_kwargs = lambda _args: {}
+        evo.build_thinking_request_kwargs = lambda _args: {}
+        try:
+            evo.create_completion(
+                client,
+                SimpleNamespace(model="test-model"),
+                "## B1【舆情】",
+                tasks[0],
+            )
+        finally:
+            evo.build_sampling_request_kwargs = original_sampling
+            evo.build_thinking_request_kwargs = original_thinking
+
+        messages = captured["messages"]
+        serialized = repr(messages)
+        self.assertIn("用户：我要曝光这件事", serialized)
+        self.assertNotIn("用户明确表达公开传播意图", serialized)
+
+    def test_annotation_reason_has_separate_digest_and_analysis_version(self) -> None:
+        first = evo.RowTask(2, 1, "用户：我要曝光", "B1", "理由一")
+        second = evo.RowTask(2, 1, "用户：我要曝光", "B1", "理由二")
+        self.assertEqual(
+            evo.task_dataset_sha256([first]),
+            evo.task_dataset_sha256([second]),
+        )
+        first_reason_digest = evo.annotation_reason_dataset_sha256([first])
+        second_reason_digest = evo.annotation_reason_dataset_sha256([second])
+        self.assertNotEqual(first_reason_digest, second_reason_digest)
+
+        analysis_args = SimpleNamespace(
+            model="analysis-model",
+            model_provider="generic",
+            thinking_mode="off",
+        )
+        self.assertNotEqual(
+            evo.gap_analysis_version(
+                analysis_args,
+                "knowledge-digest",
+                2,
+                annotation_reason_digest=first_reason_digest,
+            ),
+            evo.gap_analysis_version(
+                analysis_args,
+                "knowledge-digest",
+                2,
+                annotation_reason_digest=second_reason_digest,
+            ),
+        )
+
+    def test_annotation_reason_is_audited_and_formula_safe(self) -> None:
+        badcases = evo.extract_badcases(
+            self.sheet,
+            self.col_map,
+            self.tasks,
+            self.results,
+        )
+        case = next(item for item in badcases if item.row_num == 2)
+        payload = evo.badcase_payload(case, 1000)
+        self.assertEqual(
+            "用户明确表达公开传播意图。",
+            payload["ground_truth_annotation_reason"],
+        )
+        self.assertIn(evo.GROUND_TRUTH_REASON_COL, evo.REGRESSION_DETAIL_HEADERS)
+
+        case.annotation_reason = "=HYPERLINK(\"https://example.invalid\",\"x\")"
+        analyses = {
+            item.badcase_id: evo.default_badcase_analysis(item, "GE-test")
+            for item in badcases
+        }
+        evo.write_badcase_sheet(self.workbook, badcases, analyses, {})
+        ws = self.workbook[evo.BADCASE_SHEET]
+        header_map = {
+            ws.cell(1, col).value: col for col in range(1, ws.max_column + 1)
+        }
+        reason_cell = ws.cell(2, header_map[evo.GROUND_TRUTH_REASON_COL])
+        self.assertNotEqual("f", reason_cell.data_type)
+        self.assertTrue(str(reason_cell.value).startswith("'="))
+
+        evo.write_candidate_regression_detail_sheet(
+            self.workbook,
+            self.sheet,
+            self.col_map,
+            self.tasks,
+            self.results,
+            self.results,
+            "CR-test",
+        )
+        detail_ws = self.workbook[evo.REGRESSION_DETAIL_SHEET]
+        detail_headers = {
+            detail_ws.cell(1, col).value: col
+            for col in range(1, detail_ws.max_column + 1)
+        }
+        self.assertEqual(
+            "用户明确表达公开传播意图。",
+            detail_ws.cell(2, detail_headers[evo.GROUND_TRUTH_REASON_COL]).value,
+        )
+
+        dry_run = evo.build_dry_run_summary(
+            self.sheet,
+            self.col_map,
+            self.tasks,
+            self.tasks,
+            self.results,
+            SimpleNamespace(analyze_gaps=False, gap_batch_size=15),
+        )
+        self.assertEqual(5, dry_run["annotation_reason_rows"])
+        self.assertEqual(
+            "post-hoc-only; excluded-from-label-model-input",
+            dry_run["annotation_reason_usage"],
+        )
 
     def test_ground_truth_is_locked_in_badcase_governance(self) -> None:
         self.assertNotIn("标注问题", evo.ATTRIBUTION_TYPES)
@@ -434,6 +570,8 @@ class EvolutionPipelineTests(unittest.TestCase):
                 output_path,
             )
             self.assertEqual(4, summary["badcases"])
+            self.assertEqual(5, summary["annotation_reason_rows"])
+            self.assertEqual(4, summary["badcases_with_annotation_reason"])
             saved = load_workbook(output_path, read_only=False, data_only=False)
             for sheet_name in (
                 evo.BADCASE_SHEET,
@@ -443,6 +581,25 @@ class EvolutionPipelineTests(unittest.TestCase):
             ):
                 self.assertIn(sheet_name, saved.sheetnames)
             self.assertEqual(5, saved[evo.BADCASE_SHEET].max_row)
+            badcase_ws = saved[evo.BADCASE_SHEET]
+            badcase_headers = {
+                badcase_ws.cell(1, col).value: col
+                for col in range(1, badcase_ws.max_column + 1)
+            }
+            self.assertEqual(
+                "用户明确表达公开传播意图。",
+                badcase_ws.cell(
+                    2,
+                    badcase_headers[evo.GROUND_TRUTH_REASON_COL],
+                ).value,
+            )
+            summary_ws = saved[evo.EVO_SUMMARY_SHEET]
+            summary_values = {
+                summary_ws.cell(row, 1).value: summary_ws.cell(row, 2).value
+                for row in range(2, summary_ws.max_row + 1)
+            }
+            self.assertEqual(5, summary_values["人工标注理由覆盖数"])
+            self.assertTrue(summary_values["人工标注理由SHA256"])
         finally:
             output_path.unlink(missing_ok=True)
 

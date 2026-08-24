@@ -52,10 +52,10 @@ class EvolutionPipelineTests(unittest.TestCase):
             for row_num, row in enumerate(rows, start=2)
         ]
         self.results = {
-            2: evo.EvalResult(2, "不预警", "", "未命中", 0.1, "{}"),
-            3: evo.EvalResult(3, "预警", "B1", "判断为舆情", 0.1, "{}"),
-            4: evo.EvalResult(4, "预警", "A4、B0", "标签混淆", 0.1, "{}"),
-            5: evo.EvalResult(5, "不预警", "【3-4】", "轻度负面", 0.1, "{}"),
+            2: evo.EvalResult(2, evo.NOT_WARN, "", "未命中", 0.1, "{}"),
+            3: evo.EvalResult(3, evo.WARN, "B1", "判断为舆情", 0.1, "{}"),
+            4: evo.EvalResult(4, evo.WARN, "A4、B0", "标签混淆", 0.1, "{}"),
+            5: evo.EvalResult(5, evo.NOT_WARN, "【3-4】", "轻度负面", 0.1, "{}"),
             6: evo.EvalResult(6, "", "", "请求失败", 0.1, "", error="timeout"),
         }
 
@@ -69,26 +69,26 @@ class EvolutionPipelineTests(unittest.TestCase):
         self.assertIn("不要输出“是否预警”", system_message)
 
         warn, labels, reason = evo.parse_model_output('{"判断的标签":[]}')
-        self.assertEqual(("不预警", ""), (warn, labels))
+        self.assertEqual((evo.NOT_WARN, ""), (warn, labels))
         self.assertIn("标签为空", reason)
 
         warn, labels, reason = evo.parse_model_output(
             '{"判断的标签":["【3-4分】轻度负面，失望不满"]}'
         )
-        self.assertEqual(("不预警", "【3-4】"), (warn, labels))
+        self.assertEqual((evo.NOT_WARN, "【3-4】"), (warn, labels))
         self.assertIn("仅命中【3-4】", reason)
 
         warn, labels, reason = evo.parse_model_output(
             '{"判断的标签":["【3-4】","B1【舆情】"]}'
         )
-        self.assertEqual(("预警", "【3-4】，B1"), (warn, labels))
+        self.assertEqual((evo.WARN, "【3-4】，B1"), (warn, labels))
         self.assertIn("判定为预警", reason)
 
         # 兼容历史断点，但旧模型的“是否预警/理由”不能覆盖标签派生规则。
         warn, labels, reason = evo.parse_model_output(
             '{"是否需要预警":"否","判断的标签":"B1","判断的理由":"旧模型说不预警"}'
         )
-        self.assertEqual(("预警", "B1"), (warn, labels))
+        self.assertEqual((evo.WARN, "B1"), (warn, labels))
         self.assertNotIn("旧模型", reason)
 
         with self.assertRaises(ValueError):
@@ -100,7 +100,7 @@ class EvolutionPipelineTests(unittest.TestCase):
         self.sheet.cell(2, self.col_map[evo.REASON_COL], "旧模型理由")
         result = evo.row_result(self.sheet, self.col_map, 2)
         assert result is not None
-        self.assertEqual("不预警", result.pred_warn)
+        self.assertEqual(evo.NOT_WARN, result.pred_warn)
         self.assertEqual("【3-4】", result.pred_label)
         self.assertIn("程序规则", result.reason)
 
@@ -108,7 +108,7 @@ class EvolutionPipelineTests(unittest.TestCase):
         self.sheet.cell(3, self.col_map[evo.PRED_LABEL_COL], "B1")
         result = evo.row_result(self.sheet, self.col_map, 3)
         assert result is not None
-        self.assertEqual("预警", result.pred_warn)
+        self.assertEqual(evo.WARN, result.pred_warn)
 
     def test_ground_truth_is_locked_in_badcase_governance(self) -> None:
         self.assertNotIn("标注问题", evo.ATTRIBUTION_TYPES)

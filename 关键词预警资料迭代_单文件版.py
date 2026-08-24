@@ -3,8 +3,8 @@
 整体流程
 ========
 1. 读取命令行参数、提示词 TXT 和输入 Excel。
-2. 默认按 keyid/sessionid 将多行对话展开为逐轮累计上下文；可用
-   ``--no-cumulative-rounds`` 保持一行一次请求。
+2. 默认直接使用每行“给模型的输入对话”，一行一次请求；相同 session_id 的多行仍是
+   独立样本。只有显式使用 ``--cumulative-rounds`` 时才按 keyid/sessionid 展开累计上下文。
 3. 从已有输出文件恢复结果，实现断点续跑；``--rerun-errors`` 可仅重跑错误行。
 4. 使用线程池并发调用 PETA AIClient 暴露的 OpenAI Chat Completions 兼容接口。
 5. 模型只输出命中的标签；程序完成标签归一化并派生“是否预警”：
@@ -13,6 +13,8 @@
 7. 确定性提取漏预警、误预警、标签漏召、标签误报和请求错误，输出“BadCase分析”。
 8. 可选 ``--analyze-gaps``：归因、聚类并生成“Knowledge Gap”和“候选资料”，
    但绝不自动改写正式提示词或资料文件。
+9. 可选 ``--validate-candidates``：把人工采纳的候选资料临时追加到提示词，独立回归并
+   输出“候选回归明细”和“候选回归对比”，仍不修改正式提示词或资料目录。
 
 主要输入
 ========
@@ -28,6 +30,8 @@
 - BadCase分析：逐 Case 的失败类型、模型归因和人工复核字段。
 - Knowledge Gap：由多个真实 Case 支持的共性资料缺口。
 - 候选资料：达到最小支持数、等待人工审核的资料建议。
+- 候选回归明细：逐 Case 的基线/候选结果、修复项和新增错误项。
+- 候选回归对比：总体与单标签指标变化、门槛检查和采纳建议。
 - 资料迭代概览：模型、资料摘要、数量和安全边界。
 
 说明
@@ -93,8 +97,10 @@ ELAPSED_COL = "单条数据的从读取到判别需要时间"
 REASON_COL = "程序判定依据"
 LEGACY_REASON_COL = "判断的理由"
 
-WARN = "预警"
-NOT_WARN = "不预警"
+# Excel“是否预警”列统一使用“是/否”。“预警/不预警”只作为旧工作簿兼容值读取，
+# 断点恢复时始终根据标签重新派生并回写成新口径。
+WARN = "是"
+NOT_WARN = "否"
 NO_VALUES = {"否", "不预警", "无需预警", "无", "false", "no", "0"}
 THREE_FOUR_CANONICAL_LABEL = "【3-4】"
 GROUND_TRUTH_LOCKED_DEFAULT = "人工审核版（锁定）"
@@ -148,11 +154,18 @@ BADCASE_SHEET = "BadCase分析"
 GAP_SHEET = "Knowledge Gap"
 CANDIDATE_SHEET = "候选资料"
 EVO_SUMMARY_SHEET = "资料迭代概览"
+REGRESSION_SUMMARY_SHEET = "候选回归对比"
+REGRESSION_DETAIL_SHEET = "候选回归明细"
+RUN_CONFIG_SHEET = "运行配置"
+RUN_CONFIG_SCHEMA_VERSION = "1"
+EVALUATION_PROTOCOL_VERSION = "label-only-derived-warning-v1"
 GENERATED_ANALYSIS_SHEETS = {
     BADCASE_SHEET,
     GAP_SHEET,
     CANDIDATE_SHEET,
     EVO_SUMMARY_SHEET,
+    REGRESSION_SUMMARY_SHEET,
+    REGRESSION_DETAIL_SHEET,
 }
 
 ATTRIBUTION_TYPES = (
@@ -469,9 +482,10 @@ def create_client(args: argparse.Namespace) -> Any:
             # 旧版客户端可能只接受 peta_key_id。
             return AIClient(peta_key_id=args.peta_key_id)
 
-    # 客户端初始化阶段的超时、连接重置和 429 按随机退避持续重试；
+    # 客户端初始化阶段的超时、连接重置和 429 按随机退避有界重试；
     # 鉴权失败、参数错误等非网络异常立即抛给上层。
     attempt = 0
+    max_client_retries = int(getattr(args, "max_client_retries", 10))
     while True:
         try:
             return build_client()
@@ -479,6 +493,11 @@ def create_client(args: argparse.Namespace) -> Any:
             if not is_retryable_network_error(exc):
                 raise
             attempt += 1
+            if attempt > max_client_retries:
+                raise RuntimeError(
+                    f"客户端初始化连续失败 {attempt} 次，已超过最大重试次数 "
+                    f"{max_client_retries}。最后错误: {exc}"
+                ) from exc
             sleep_seconds = random.uniform(args.rate_limit_sleep_min, args.rate_limit_sleep_max)
             print(
                 f"[client-retry] attempt={attempt} sleep={sleep_seconds:.1f}s error={exc}",
@@ -563,7 +582,7 @@ def extract_label_value(payload: Any) -> str:
 
 
 def derive_warning_from_labels(label: object) -> str:
-    """只根据标签派生预警：空标签或仅【3-4】为“不预警”，其余为“预警”。"""
+    """只根据标签派生“是/否”：空标签或仅【3-4】为“否”，其余为“是”。"""
     labels = canonical_label_set(text(label))
     if not labels or labels == {THREE_FOUR_CANONICAL_LABEL}:
         return NOT_WARN
@@ -840,6 +859,7 @@ ROUND_INDEX_COL = "keyid跑测轮次"
 ROUND_TOTAL_COL = "keyid跑测总轮次"
 NEW_DIALOGUE_COL = "本轮新增对话"
 CUMULATIVE_ROUND_COLS = [ORIGINAL_ROW_COL, ROUND_INDEX_COL, ROUND_TOTAL_COL, NEW_DIALOGUE_COL]
+EVALUATION_SCOPES = ("source-row", "final-round", "all-rounds")
 
 # 思考参数依据（核对日期：2026-08-18）：
 # - Qwen/OpenAI 兼容：https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions
@@ -1316,6 +1336,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Print the actual SDK thinking/sampling kwargs for this model and exit without reading input files.",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只预览输入行、待请求、已有BadCase和预计归因批次数；不校验鉴权、不调用模型、不保存文件。",
+    )
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--top-p", type=float, default=1.0)
     parser.add_argument("--frequency-penalty", type=float, default=0.0)
@@ -1324,20 +1349,55 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-rows", "--limit", dest="max_rows", type=int, default=0, help="Maximum number of non-empty dialogue rows in scope. Use 0 for all rows.")
     parser.add_argument("--group-size", type=int, default=20, help="Kept for command compatibility; resumable mode saves by completed row.")
     parser.add_argument("--max-retries", type=int, default=2)
+    parser.add_argument(
+        "--max-client-retries",
+        type=int,
+        default=10,
+        help="客户端初始化遇到网络错误时的最大额外重试次数，默认10。",
+    )
+    parser.add_argument(
+        "--max-rate-limit-retries",
+        type=int,
+        default=20,
+        help="单条正式跑测请求连续遇到429时的最大额外重试次数，默认20。",
+    )
     parser.add_argument("--retry-sleep", type=float, default=2.0)
     parser.add_argument("--rate-limit-sleep-min", type=float, default=5.0, help="Minimum random sleep seconds before retrying 429/too many requests.")
     parser.add_argument("--rate-limit-sleep-max", type=float, default=30.0, help="Maximum random sleep seconds before retrying 429/too many requests.")
     parser.add_argument("--save-every", type=int, default=1, help="Save checkpoint after every N completed rows.")
     parser.add_argument("--rerun-errors", action="store_true", help="Re-run rows that previously ended with 请求错误.")
+    parser.add_argument(
+        "--adopt-run-config",
+        action="store_true",
+        help=(
+            "仅用于没有“运行配置”Sheet 的历史断点：人工确认其模型、提示词和参数与当前命令一致后，"
+            "写入当前配置并允许继续请求。配置已存在但不一致时不能用此参数覆盖。"
+        ),
+    )
     parser.add_argument("--no-resume", dest="resume", action="store_false", help="Do not resume an existing --output file; start from --input.")
     parser.set_defaults(resume=True)
+    parser.add_argument(
+        "--cumulative-rounds",
+        dest="cumulative_rounds",
+        action="store_true",
+        help="显式启用旧版按 keyid/sessionid 展开累计轮次；默认直接逐行跑测，不展开。",
+    )
     parser.add_argument(
         "--no-cumulative-rounds",
         dest="cumulative_rounds",
         action="store_false",
-        help="Disable per-keyid cumulative dialogue rounds and keep the original one-row-one-request behavior.",
+        help="兼容旧命令：保持默认的一行一次请求，不按 session 展开。",
     )
-    parser.set_defaults(cumulative_rounds=True)
+    parser.set_defaults(cumulative_rounds=False)
+    parser.add_argument(
+        "--evaluation-scope",
+        choices=EVALUATION_SCOPES,
+        default="all-rounds",
+        help=(
+            "控制哪些行参与指标和 BadCase 归因：all-rounds（默认）使用全部输入行；"
+            "source-row/final-round 仅用于显式启用了累计轮次或分析旧版展开结果的场景。"
+        ),
+    )
     parser.add_argument(
         "--analyze-gaps",
         action="store_true",
@@ -1421,6 +1481,31 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="不生成 BadCase/Knowledge Gap/候选资料工作表。",
     )
+    parser.add_argument(
+        "--validate-candidates",
+        action="store_true",
+        help=(
+            "只在已有 --output 中回归验证“候选资料”Sheet 里是否采纳=是的内容；"
+            "复用基线结果，不改正式提示词或 knowledge 目录。"
+        ),
+    )
+    parser.add_argument(
+        "--candidate-force",
+        action="store_true",
+        help="忽略相同回归版本的已有候选结果，强制重新跑候选回归。",
+    )
+    parser.add_argument(
+        "--candidate-max-prompt-chars",
+        type=int,
+        default=60000,
+        help="获批候选资料追加到临时提示词的最大字符数，默认60000；超过时停止而不截断。",
+    )
+    parser.add_argument(
+        "--candidate-max-metric-drop",
+        type=float,
+        default=0.0,
+        help="候选回归允许的总体及单标签指标最大下降值，0-1之间，默认0即不允许下降。",
+    )
     parser.add_argument("--no-trace-http", action="store_true")
     args = parser.parse_args()
 
@@ -1432,6 +1517,12 @@ def parse_args() -> argparse.Namespace:
         parser.error("--max-rows/--limit must be >= 0.")
     if args.save_every < 1:
         parser.error("--save-every must be >= 1.")
+    if args.max_retries < 0:
+        parser.error("--max-retries must be >= 0.")
+    if args.max_client_retries < 0:
+        parser.error("--max-client-retries must be >= 0.")
+    if args.max_rate_limit_retries < 0:
+        parser.error("--max-rate-limit-retries must be >= 0.")
     if args.thinking_budget < 0:
         parser.error("--thinking-budget must be >= 0.")
     if args.rate_limit_sleep_min < 0 or args.rate_limit_sleep_max < 0:
@@ -1450,6 +1541,12 @@ def parse_args() -> argparse.Namespace:
         parser.error("--gap-rate-limit-retries must be >= 0.")
     if not 0 <= args.gap_confidence_review_threshold <= 100:
         parser.error("--gap-confidence-review-threshold must be between 0 and 100.")
+    if args.candidate_max_prompt_chars < 1000:
+        parser.error("--candidate-max-prompt-chars must be >= 1000.")
+    if not 0 <= args.candidate_max_metric_drop <= 1:
+        parser.error("--candidate-max-metric-drop must be between 0 and 1.")
+    if args.validate_candidates and (args.gap_analysis_only or args.analyze_gaps):
+        parser.error("--validate-candidates 不能与 --gap-analysis-only/--analyze-gaps 同时使用。")
 
     if args.gap_analysis_only:
         args.analyze_gaps = True
@@ -1503,10 +1600,318 @@ def normalize_output_path(path_text: str) -> Path:
     return safe_path
 
 
+def sha256_text(value: str) -> str:
+    """返回 UTF-8 文本的完整 SHA256，用于配置审计而不保存敏感正文。"""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def task_dataset_sha256(tasks: list[RowTask]) -> str:
+    """对所有有效输入行的行号、对话和 Ground Truth 生成稳定摘要。"""
+    payload = [
+        {
+            "row_num": task.row_num,
+            "dialogue": task.dialogue,
+            "true_label": task.true_label,
+        }
+        for task in tasks
+    ]
+    return sha256_text(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    )
+
+
+def requested_model_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """构造本次命令声明的初始模型参数，不受运行中兼容降级状态影响。"""
+    request_args = copy.copy(args)
+    request_args.disable_thinking_config_for_run = False
+    kwargs = build_sampling_request_kwargs(request_args)
+    kwargs.update(build_thinking_request_kwargs(request_args))
+    return kwargs
+
+
+def build_run_configuration(
+    args: argparse.Namespace,
+    input_path: Path,
+    prompt_path: Path,
+    output_path: Path,
+    prompt_text: str,
+    all_tasks: list[RowTask],
+    row_mode: str,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """生成需要锁定的模型配置和只用于审计的本次运行参数。"""
+    request_kwargs = requested_model_kwargs(args)
+    request_template = {
+        "system": build_model_system_prompt(prompt_text),
+        "user_template": build_user_message("__EVOSKILL_DIALOGUE__"),
+    }
+    locked = {
+        "配置结构版本": RUN_CONFIG_SCHEMA_VERSION,
+        "评测协议版本": EVALUATION_PROTOCOL_VERSION,
+        "模型名称": text(args.model),
+        "模型提供方": text(args.model_provider),
+        "请求思考档位": text(args.thinking_mode),
+        "模型请求参数JSON": json.dumps(
+            request_kwargs,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+        "提示词SHA256": sha256_text(prompt_text),
+        "请求模板SHA256": sha256_text(
+            json.dumps(
+                request_template,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+        ),
+        "输入数据SHA256": task_dataset_sha256(all_tasks),
+        "输入模式": row_mode,
+        "输入列": INPUT_COL,
+        "Ground Truth列": TRUE_LABEL_COL,
+    }
+    current = {
+        "输入文件": str(input_path),
+        "提示词文件": str(prompt_path),
+        "输出文件": str(output_path),
+        "评测范围": text(getattr(args, "evaluation_scope", "all-rounds")),
+        "最大输入行": text(getattr(args, "max_rows", 0)),
+        "并发数": text(getattr(args, "workers", 1)),
+        "断点保存间隔": text(getattr(args, "save_every", 1)),
+        "请求超时（秒）": text(getattr(args, "timeout", "")),
+        "普通错误最大额外重试": text(getattr(args, "max_retries", "")),
+        "客户端最大额外重试": text(getattr(args, "max_client_retries", "")),
+        "429最大额外重试": text(getattr(args, "max_rate_limit_retries", "")),
+        "重跑错误行": "是" if bool(getattr(args, "rerun_errors", False)) else "否",
+        "Ground Truth版本": text(
+            getattr(args, "ground_truth_version", GROUND_TRUTH_LOCKED_DEFAULT)
+        ),
+        "资料缺口分析": "是" if bool(getattr(args, "analyze_gaps", False)) else "否",
+        "资料分析模型": text(getattr(args, "gap_model", "")) or text(args.model),
+        "资料分析思考档位": text(getattr(args, "gap_thinking", "off")),
+        "资料分析批大小": text(getattr(args, "gap_batch_size", "")),
+        "候选资料回归": "是" if bool(getattr(args, "validate_candidates", False)) else "否",
+        "候选回归强制重跑": "是" if bool(getattr(args, "candidate_force", False)) else "否",
+        "候选回归允许指标下降": text(getattr(args, "candidate_max_metric_drop", 0.0)),
+    }
+    return locked, current
+
+
+def read_locked_run_configuration(wb: Any) -> dict[str, str] | None:
+    """读取“运行配置”中标记为参与断点校验的固定配置。"""
+    if RUN_CONFIG_SHEET not in wb.sheetnames:
+        return None
+    ws = wb[RUN_CONFIG_SHEET]
+    headers = {
+        text(ws.cell(1, col).value): col for col in range(1, ws.max_column + 1)
+    }
+    key_col = headers.get("配置项")
+    value_col = headers.get("值")
+    locked_col = headers.get("参与断点校验")
+    if not key_col or not value_col or not locked_col:
+        return None
+    locked: dict[str, str] = {}
+    for row_num in range(2, ws.max_row + 1):
+        if text(ws.cell(row_num, locked_col).value) != "是":
+            continue
+        key = text(ws.cell(row_num, key_col).value)
+        if key:
+            locked[key] = text(ws.cell(row_num, value_col).value)
+    return locked or None
+
+
+def compare_run_configurations(
+    saved: dict[str, str],
+    current: dict[str, str],
+) -> list[dict[str, str]]:
+    """逐项比较锁定配置，返回适合日志和 dry-run 展示的差异。"""
+    differences: list[dict[str, str]] = []
+    for key in sorted(set(saved) | set(current)):
+        saved_value = text(saved.get(key, ""))
+        current_value = text(current.get(key, ""))
+        if saved_value != current_value:
+            differences.append(
+                {
+                    "配置项": key,
+                    "已保存": saved_value,
+                    "当前": current_value,
+                }
+            )
+    return differences
+
+
+def build_run_config_report(
+    wb: Any,
+    current_locked: dict[str, str],
+    has_existing_results: bool,
+    pending_model_requests: int,
+    gap_analysis_only: bool,
+    adopt_legacy: bool,
+    additional_model_requests: int = 0,
+) -> dict[str, Any]:
+    """判断当前命令能否安全地向已有断点继续写入模型结果。"""
+    saved_locked = read_locked_run_configuration(wb)
+    differences: list[dict[str, str]] = []
+    if not has_existing_results:
+        status = "new"
+        locked_for_sheet: dict[str, str] | None = current_locked
+    elif saved_locked is None:
+        if adopt_legacy:
+            status = "adopted"
+            locked_for_sheet = current_locked
+        else:
+            status = "legacy-unverified"
+            locked_for_sheet = None
+    else:
+        differences = compare_run_configurations(saved_locked, current_locked)
+        status = "mismatch" if differences else "match"
+        locked_for_sheet = saved_locked
+
+    will_request_model = (
+        pending_model_requests > 0 and not gap_analysis_only
+    ) or additional_model_requests > 0
+    blocking = will_request_model and status in {"mismatch", "legacy-unverified"}
+    return {
+        "status": status,
+        "blocking": blocking,
+        "will_request_model": will_request_model,
+        "differences": differences,
+        "locked_for_sheet": locked_for_sheet,
+    }
+
+
+def run_config_status_text(status: str) -> str:
+    """把内部配置状态转换为 Excel 中易读的中文。"""
+    return {
+        "new": "新建并锁定",
+        "match": "与已锁定配置一致",
+        "mismatch": "当前参数与已锁定配置不一致",
+        "legacy-unverified": "历史结果缺少配置，尚未确认",
+        "adopted": "已人工确认并接管历史配置",
+    }.get(status, status)
+
+
+def read_run_config_audit_value(wb: Any, key: str) -> str:
+    """从已有运行配置读取一个审计值，用于保留首次创建时间。"""
+    if RUN_CONFIG_SHEET not in wb.sheetnames:
+        return ""
+    ws = wb[RUN_CONFIG_SHEET]
+    for row_num in range(2, ws.max_row + 1):
+        if text(ws.cell(row_num, 2).value) == key:
+            return text(ws.cell(row_num, 3).value)
+    return ""
+
+
+def write_run_config_sheet(
+    wb: Any,
+    locked: dict[str, str] | None,
+    current: dict[str, str],
+    report: dict[str, Any],
+) -> None:
+    """写入可审计的模型锁定配置和最近一次运行参数，不记录任何鉴权信息。"""
+    created_at = read_run_config_audit_value(wb, "首次创建时间")
+    if RUN_CONFIG_SHEET in wb.sheetnames:
+        del wb[RUN_CONFIG_SHEET]
+    ws = wb.create_sheet(RUN_CONFIG_SHEET)
+    append_audit_row(ws, ["类别", "配置项", "值", "参与断点校验", "说明"])
+    now = datetime.now().isoformat(timespec="seconds")
+    audit_rows = [
+        ("审计信息", "配置状态", run_config_status_text(text(report.get("status"))), "否", "只有继续发送关键词预警请求时，不一致或未确认状态才会阻止运行"),
+        ("审计信息", "首次创建时间", created_at or now, "否", "首次建立本工作簿运行配置的本地时间"),
+        ("审计信息", "最近核对时间", now, "否", "最近一次启动脚本并完成配置检查的本地时间"),
+    ]
+    for row in audit_rows:
+        append_audit_row(ws, row)
+
+    locked_descriptions = {
+        "配置结构版本": "运行配置Sheet的数据结构版本",
+        "评测协议版本": "标签解析、是否预警派生和指标口径版本",
+        "模型名称": "关键词预警跑测模型",
+        "模型提供方": "决定实际SDK参数映射",
+        "请求思考档位": "命令声明的统一思考档位",
+        "模型请求参数JSON": "根据模型厂商映射后的采样和思考请求参数",
+        "提示词SHA256": "只保存摘要，不保存提示词正文",
+        "请求模板SHA256": "system提示词、输出协议和user消息模板的合并摘要",
+        "输入数据SHA256": "全部有效行的行号、输入对话和Ground Truth摘要",
+        "输入模式": "independent=逐行独立；cumulative=累计轮次",
+        "输入列": "发送给模型的对话列",
+        "Ground Truth列": "计算指标使用的人工锁定标签列",
+    }
+    if locked:
+        for key, value in locked.items():
+            append_audit_row(
+                ws,
+                ["模型结果锁定配置", key, value, "是", locked_descriptions.get(key, "")],
+            )
+    else:
+        append_audit_row(
+            ws,
+            [
+                "模型结果锁定配置",
+                "历史配置",
+                "未知",
+                "否",
+                "已有结果没有运行配置；核实后使用 --adopt-run-config，或改用新的输出文件",
+            ],
+        )
+
+    for key, value in current.items():
+        append_audit_row(ws, ["最近一次运行参数", key, value, "否", "可调整，不用于判定已有模型结果是否可混跑"])
+
+    if report.get("differences"):
+        for item in report["differences"]:
+            append_audit_row(
+                ws,
+                [
+                    "本次配置差异",
+                    item["配置项"],
+                    f"已保存={item['已保存']}\n当前={item['当前']}",
+                    "否",
+                    "存在待请求行时会停止，避免新旧模型结果混合",
+                ],
+            )
+
+    style_table_sheet(
+        ws,
+        ["类别", "配置项", "值", "参与断点校验", "说明"],
+        {
+            "类别": 22,
+            "配置项": 28,
+            "值": 82,
+            "参与断点校验": 18,
+            "说明": 66,
+        },
+        {"值", "说明"},
+    )
+    ws.freeze_panes = "A2"
+
+
+def run_config_blocking_error(report: dict[str, Any]) -> RuntimeError:
+    """生成可操作的配置校验错误，指导用户换输出文件或确认历史断点。"""
+    status = text(report.get("status"))
+    if status == "legacy-unverified":
+        return RuntimeError(
+            "已有输出包含模型结果，但缺少“运行配置”Sheet，无法确认新旧结果是否使用同一配置。"
+            "请先核实历史模型、提示词和参数；确认一致后增加 --adopt-run-config 再续跑。"
+            "不确定时请改用新的 --output 文件。"
+        )
+    lines = ["运行配置与已有断点不一致，已停止发送模型请求："]
+    for item in report.get("differences", []):
+        saved_value = item["已保存"]
+        current_value = item["当前"]
+        if len(saved_value) > 120:
+            saved_value = saved_value[:117] + "..."
+        if len(current_value) > 120:
+            current_value = current_value[:117] + "..."
+        lines.append(f"- {item['配置项']}：已保存={saved_value}；当前={current_value}")
+    lines.append("请恢复原配置，或改用新的 --output 文件；不要在同一工作簿混跑。")
+    return RuntimeError("\n".join(lines))
+
+
 def data_sheet(wb: Any) -> Any:
     """返回第一个非指标、非资料迭代产物的工作表，作为主数据 Sheet。"""
     for sheet_name in wb.sheetnames:
-        if sheet_name not in {"指标", "单标签统计"} | GENERATED_ANALYSIS_SHEETS:
+        if sheet_name not in {"指标", "单标签统计", RUN_CONFIG_SHEET} | GENERATED_ANALYSIS_SHEETS:
             return wb[sheet_name]
     return wb.active
 
@@ -1613,6 +2018,20 @@ def row_result(ws: Any, col_map: dict[str, int], row_num: int) -> EvalResult | N
     pred_label = text(ws.cell(row_num, col_map[PRED_LABEL_COL]).value)
     reason = text(ws.cell(row_num, col_map[REASON_COL]).value)
     raw_output = text(ws.cell(row_num, col_map["模型原始输出"]).value)
+    error = text(ws.cell(row_num, col_map["请求错误"]).value)
+    elapsed_value = ws.cell(row_num, col_map[ELAPSED_COL]).value
+    try:
+        elapsed = float(elapsed_value or 0)
+    except Exception:
+        elapsed = 0.0
+
+    # 完全没有模型结果的空白行必须继续进入待请求队列，不能提前派生为“否”。
+    if not any([pred_warn, pred_label, reason, raw_output, error]):
+        return None
+
+    # 请求错误单独参与错误重跑和 BadCase 规则归因，不伪造“是/否”判断。
+    if error:
+        return EvalResult(row_num, pred_warn, pred_label, reason, elapsed, raw_output, error)
 
     if not pred_label and raw_output:
         pred_label = extract_model_label_from_raw(raw_output)
@@ -1626,15 +2045,6 @@ def row_result(ws: Any, col_map: dict[str, int], row_num: int) -> EvalResult | N
         ws.cell(row_num, col_map[PRED_WARN_COL], pred_warn)
         ws.cell(row_num, col_map[PRED_LABEL_COL], pred_label)
         ws.cell(row_num, col_map[REASON_COL], reason)
-    error = text(ws.cell(row_num, col_map["请求错误"]).value)
-    elapsed_value = ws.cell(row_num, col_map[ELAPSED_COL]).value
-    try:
-        elapsed = float(elapsed_value or 0)
-    except Exception:
-        elapsed = 0.0
-
-    if not any([pred_warn, pred_label, reason, raw_output, error]):
-        return None
     return EvalResult(row_num, pred_warn, pred_label, reason, elapsed, raw_output, error)
 
 
@@ -1711,6 +2121,83 @@ def find_col_case_insensitive(col_map: dict[str, int], candidates: tuple[str, ..
         if idx:
             return idx
     return None
+
+
+def evaluation_group_value(
+    ws: Any,
+    col_map: dict[str, int],
+    task: RowTask,
+    candidates: tuple[str, ...],
+) -> str:
+    """读取评测分组字段；字段不存在或为空时返回空字符串。"""
+    col_idx = find_col_case_insensitive(col_map, candidates)
+    if col_idx is None:
+        return ""
+    return text(ws.cell(task.row_num, col_idx).value)
+
+
+def evaluation_task_rank(ws: Any, col_map: dict[str, int], task: RowTask) -> tuple[float, int]:
+    """按累计轮次和 Excel 行号排序，选择每组最后一个有效任务。"""
+    round_value = evaluation_group_value(ws, col_map, task, (ROUND_INDEX_COL,))
+    try:
+        round_index = float(round_value)
+    except (TypeError, ValueError):
+        round_index = float(task.row_num)
+    return round_index, task.row_num
+
+
+def select_evaluation_tasks(
+    ws: Any,
+    col_map: dict[str, int],
+    tasks: list[RowTask],
+    scope: str,
+) -> list[RowTask]:
+    """从全部模型任务中选出参与指标计算和 BadCase 归因的任务。
+
+    ``source-row`` 保留每个原始输入行展开出的最后一个累计轮次；
+    ``final-round`` 保留每个 session/keyid 的最后一个累计轮次；
+    ``all-rounds`` 保留全部任务。缺少累计轮次辅助列时，source-row 会自然退化为一行一任务。
+    """
+    if scope not in EVALUATION_SCOPES:
+        raise ValueError(f"未知 evaluation scope: {scope}")
+    if scope == "all-rounds" or not tasks:
+        return list(tasks)
+
+    selected_by_group: dict[str, RowTask] = {}
+    for task in tasks:
+        source_row = evaluation_group_value(ws, col_map, task, (ORIGINAL_ROW_COL,))
+        if scope == "source-row":
+            group_key = f"source:{source_row}" if source_row else f"row:{task.row_num}"
+        else:
+            session_id = evaluation_group_value(ws, col_map, task, KEY_COL_CANDIDATES)
+            if session_id:
+                group_key = f"session:{session_id}"
+            elif source_row:
+                group_key = f"source:{source_row}"
+            else:
+                group_key = f"row:{task.row_num}"
+
+        current = selected_by_group.get(group_key)
+        if current is None or evaluation_task_rank(ws, col_map, task) >= evaluation_task_rank(
+            ws, col_map, current
+        ):
+            selected_by_group[group_key] = task
+
+    selected_rows = {task.row_num for task in selected_by_group.values()}
+    return [task for task in tasks if task.row_num in selected_rows]
+
+
+def evaluation_scope_counts(
+    ws: Any,
+    col_map: dict[str, int],
+    tasks: list[RowTask],
+) -> dict[str, int]:
+    """返回全轮次、原始行和会话末轮三个口径的任务数量。"""
+    return {
+        "all-rounds": len(tasks),
+        "source-row": len(select_evaluation_tasks(ws, col_map, tasks, "source-row")),
+        "final-round": len(select_evaluation_tasks(ws, col_map, tasks, "final-round")),
+    }
 
 
 # =============================================================================
@@ -2513,6 +3000,28 @@ CANDIDATE_HEADERS = [
 
 BADCASE_MANUAL_HEADERS = ("人工归因", "人工备注")
 CANDIDATE_MANUAL_HEADERS = ("是否采纳", "审核人", "审核备注", "资料版本")
+REGRESSION_DETAIL_HEADERS = [
+    "回归版本",
+    "主表行号",
+    "session_id/keyid",
+    "业务线",
+    "Ground Truth标签",
+    "给模型的输入对话",
+    "基线是否预警",
+    "基线标签",
+    "基线错误类型",
+    "候选是否预警",
+    "候选标签",
+    "候选错误类型",
+    "变化结论",
+    "修复项",
+    "新增错误项",
+    "候选判定依据",
+    "候选耗时（秒）",
+    "候选模型原始输出",
+    "候选请求错误",
+]
+ACCEPTED_CANDIDATE_VALUES = {"是", "采纳", "通过", "yes", "true", "1"}
 
 
 def truncate_middle(value: object, max_chars: int) -> str:
@@ -4305,6 +4814,712 @@ def write_candidate_sheet(
     return candidate_count
 
 
+def accepted_candidate_records(wb: Any) -> list[dict[str, str]]:
+    """按候选资料 Sheet 顺序返回已由人工明确采纳的资料。"""
+    records = read_sheet_records(wb, CANDIDATE_SHEET, "候选资料ID")
+    return [
+        record
+        for record in records.values()
+        if text(record.get("是否采纳", "")).lower() in ACCEPTED_CANDIDATE_VALUES
+    ]
+
+
+def build_candidate_regression_prompt(
+    prompt_text: str,
+    candidates: list[dict[str, str]],
+    max_appendix_chars: int,
+) -> tuple[str, str]:
+    """把人工采纳的候选资料追加到临时提示词，不修改任何正式文件。"""
+    sections = [
+        "# 人工审核候选资料（仅用于本次独立回归）\n"
+        "以下内容只补充标签识别知识，不改变既有标签名称和边界层级。"
+        "仍须遵守系统末尾的标签 JSON 输出协议。"
+    ]
+    for record in candidates:
+        candidate_id = text(record.get("候选资料ID"))
+        sections.append(
+            "\n".join(
+                [
+                    f"## {candidate_id}｜目标标签：{text(record.get('目标标签')) or '未填写'}",
+                    f"资料类型：{text(record.get('资料类型')) or '未填写'}",
+                    f"建议新增内容：{text(record.get('建议新增内容')) or '未填写'}",
+                    f"正向证据：{text(record.get('正向证据')) or '未填写'}",
+                    f"排除条件/Hard Negative：{text(record.get('排除条件/Hard Negative')) or '未填写'}",
+                    f"最小上下文证据链：{text(record.get('最小上下文证据链')) or '未填写'}",
+                    f"可能误判风险：{text(record.get('可能误判风险')) or '未填写'}",
+                    f"冲突标签：{text(record.get('冲突标签')) or '无'}",
+                ]
+            )
+        )
+    appendix = "\n\n".join(sections)
+    if len(appendix) > max_appendix_chars:
+        raise RuntimeError(
+            f"已采纳候选资料共 {len(appendix)} 字符，超过 --candidate-max-prompt-chars="
+            f"{max_appendix_chars}。请减少采纳项或显式调大上限；程序不会静默截断。"
+        )
+    return f"{prompt_text.rstrip()}\n\n{appendix}", appendix
+
+
+def candidate_regression_version(
+    args: argparse.Namespace,
+    candidate_prompt: str,
+    candidates: list[dict[str, str]],
+    tasks: list[RowTask],
+) -> str:
+    """由候选内容、模型请求配置和评测行生成可恢复的回归版本。"""
+    payload = {
+        "model": text(args.model),
+        "provider": text(args.model_provider),
+        "request_kwargs": requested_model_kwargs(args),
+        "candidate_prompt_sha256": sha256_text(candidate_prompt),
+        "candidate_ids": [text(item.get("候选资料ID")) for item in candidates],
+        "evaluation_scope": text(getattr(args, "evaluation_scope", "all-rounds")),
+        "dataset_sha256": task_dataset_sha256(tasks),
+    }
+    digest = sha256_text(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    )[:14]
+    return f"CR-{digest}"
+
+
+def read_candidate_regression_results(
+    wb: Any,
+    regression_version: str,
+    rerun_errors: bool = False,
+    force: bool = False,
+) -> dict[int, EvalResult]:
+    """从候选回归明细恢复同一版本的候选结果。"""
+    if force or REGRESSION_DETAIL_SHEET not in wb.sheetnames:
+        return {}
+    ws = wb[REGRESSION_DETAIL_SHEET]
+    headers = {
+        text(ws.cell(1, col).value): col for col in range(1, ws.max_column + 1)
+    }
+    required = {
+        "回归版本",
+        "主表行号",
+        "候选是否预警",
+        "候选标签",
+        "候选判定依据",
+        "候选耗时（秒）",
+        "候选模型原始输出",
+        "候选请求错误",
+    }
+    if not required.issubset(headers):
+        return {}
+    results: dict[int, EvalResult] = {}
+    for sheet_row in range(2, ws.max_row + 1):
+        if text(ws.cell(sheet_row, headers["回归版本"]).value) != regression_version:
+            continue
+        try:
+            row_num = int(float(text(ws.cell(sheet_row, headers["主表行号"]).value)))
+        except (TypeError, ValueError):
+            continue
+        pred_warn = text(ws.cell(sheet_row, headers["候选是否预警"]).value)
+        pred_label = text(ws.cell(sheet_row, headers["候选标签"]).value)
+        reason = text(ws.cell(sheet_row, headers["候选判定依据"]).value)
+        raw_output = text(ws.cell(sheet_row, headers["候选模型原始输出"]).value)
+        error = text(ws.cell(sheet_row, headers["候选请求错误"]).value)
+        elapsed_value = ws.cell(sheet_row, headers["候选耗时（秒）"]).value
+        try:
+            elapsed = float(elapsed_value or 0)
+        except (TypeError, ValueError):
+            elapsed = 0.0
+        if not any([pred_warn, pred_label, reason, raw_output, error]):
+            continue
+        if rerun_errors and error:
+            continue
+        if not error:
+            if not pred_label and raw_output:
+                pred_label = extract_model_label_from_raw(raw_output)
+            pred_warn, pred_label, reason = apply_three_four_only_rule(
+                pred_warn,
+                pred_label,
+                reason,
+            )
+        results[row_num] = EvalResult(
+            row_num,
+            pred_warn,
+            pred_label,
+            reason,
+            elapsed,
+            raw_output,
+            error,
+        )
+    return results
+
+
+def regression_error_items(task: RowTask, result: EvalResult | None) -> list[str]:
+    """把一条结果转换为可比较的预警和标签错误项。"""
+    if result is None:
+        return ["待跑"]
+    case_types, missing, extra = classify_badcase(task, result)
+    if "请求错误" in case_types:
+        return ["请求错误"]
+    if "模型输出无效" in case_types:
+        return ["模型输出无效"]
+    items = [item for item in case_types if item in {"漏预警", "误预警"}]
+    items.extend(f"漏召标签:{label}" for label in missing)
+    items.extend(f"误报标签:{label}" for label in extra)
+    return items
+
+
+def regression_case_change(
+    task: RowTask,
+    baseline: EvalResult | None,
+    candidate: EvalResult | None,
+) -> tuple[str, list[str], list[str]]:
+    """判断单条 Case 是修复、退化、持平还是发生等量错误变化。"""
+    baseline_items = regression_error_items(task, baseline)
+    candidate_items = regression_error_items(task, candidate)
+    if candidate is None:
+        return "待跑", [], []
+    if not is_valid_model_decision(candidate):
+        return "候选结果无效", [], candidate_items
+
+    baseline_set = set(baseline_items) - {"待跑"}
+    candidate_set = set(candidate_items) - {"待跑"}
+    fixed = sorted(baseline_set - candidate_set)
+    introduced = sorted(candidate_set - baseline_set)
+
+    def quality(result: EvalResult | None, items: list[str]) -> tuple[int, int, int]:
+        if not is_valid_model_decision(result):
+            return (0, -1, -999)
+        warning_errors = sum(item in {"漏预警", "误预警"} for item in items)
+        label_errors = sum(item.startswith(("漏召标签:", "误报标签:")) for item in items)
+        return (1, -warning_errors, -label_errors)
+
+    baseline_quality = quality(baseline, baseline_items)
+    candidate_quality = quality(candidate, candidate_items)
+    if candidate_quality > baseline_quality:
+        status = "修复"
+    elif candidate_quality < baseline_quality:
+        status = "退化"
+    elif baseline_set == candidate_set:
+        status = "保持正确" if not candidate_set else "错误未变"
+    else:
+        status = "错误变化"
+    return status, fixed, introduced
+
+
+def write_candidate_regression_detail_sheet(
+    wb: Any,
+    ws: Any,
+    col_map: dict[str, int],
+    tasks: list[RowTask],
+    baseline_results: dict[int, EvalResult],
+    candidate_results: dict[int, EvalResult],
+    regression_version: str,
+) -> None:
+    """输出逐 Case 的基线/候选结果、修复项和新增错误。"""
+    if REGRESSION_DETAIL_SHEET in wb.sheetnames:
+        del wb[REGRESSION_DETAIL_SHEET]
+    detail_ws = wb.create_sheet(REGRESSION_DETAIL_SHEET)
+    detail_ws.append(REGRESSION_DETAIL_HEADERS)
+    for task in tasks:
+        baseline = baseline_results.get(task.row_num)
+        candidate = candidate_results.get(task.row_num)
+        baseline_items = regression_error_items(task, baseline)
+        candidate_items = regression_error_items(task, candidate)
+        change, fixed, introduced = regression_case_change(task, baseline, candidate)
+        append_audit_row(
+            detail_ws,
+            [
+                regression_version,
+                task.row_num,
+                sheet_row_value(ws, col_map, task.row_num, KEY_COL_CANDIDATES),
+                sheet_row_value(
+                    ws,
+                    col_map,
+                    task.row_num,
+                    ("业务线", "产品线", "业务类型", "业务", "BU", "bu"),
+                ),
+                task.true_label,
+                task.dialogue,
+                baseline.pred_warn if baseline else "",
+                baseline.pred_label if baseline else "",
+                "、".join(baseline_items),
+                candidate.pred_warn if candidate else "",
+                candidate.pred_label if candidate else "",
+                "、".join(candidate_items),
+                change,
+                "、".join(fixed),
+                "、".join(introduced),
+                candidate.reason if candidate else "",
+                candidate.elapsed if candidate else "",
+                candidate.raw_output if candidate else "",
+                candidate.error if candidate else "",
+            ],
+        )
+
+    widths = {
+        "回归版本": 22,
+        "主表行号": 12,
+        "session_id/keyid": 22,
+        "业务线": 14,
+        "Ground Truth标签": 26,
+        "给模型的输入对话": 66,
+        "基线是否预警": 15,
+        "基线标签": 28,
+        "基线错误类型": 34,
+        "候选是否预警": 15,
+        "候选标签": 28,
+        "候选错误类型": 34,
+        "变化结论": 15,
+        "修复项": 36,
+        "新增错误项": 36,
+        "候选判定依据": 42,
+        "候选模型原始输出": 48,
+        "候选请求错误": 42,
+    }
+    long_headers = {
+        "给模型的输入对话",
+        "基线标签",
+        "基线错误类型",
+        "候选标签",
+        "候选错误类型",
+        "修复项",
+        "新增错误项",
+        "候选判定依据",
+        "候选模型原始输出",
+        "候选请求错误",
+    }
+    style_table_sheet(
+        detail_ws,
+        REGRESSION_DETAIL_HEADERS,
+        widths,
+        long_headers,
+        row_height=72,
+    )
+    if detail_ws.max_row >= 2:
+        change_col = get_column_letter(REGRESSION_DETAIL_HEADERS.index("变化结论") + 1)
+        full_range = f"A2:{get_column_letter(len(REGRESSION_DETAIL_HEADERS))}{detail_ws.max_row}"
+        detail_ws.conditional_formatting.add(
+            full_range,
+            FormulaRule(
+                formula=[f'${change_col}2="修复"'],
+                fill=PatternFill("solid", fgColor="E2F0D9"),
+            ),
+        )
+        detail_ws.conditional_formatting.add(
+            full_range,
+            FormulaRule(
+                formula=[f'${change_col}2="退化"'],
+                fill=PatternFill("solid", fgColor="FCE8E6"),
+            ),
+        )
+
+
+def overall_warning_accuracy(metrics: dict[str, Any]) -> float:
+    """计算 TP+TN 在有效混淆矩阵样本中的占比。"""
+    return safe_ratio(
+        int(metrics["正样本预测正确数"]) + int(metrics["负样本预测正确数"]),
+        int(metrics["参与预警指标有效样本量"]),
+    )
+
+
+def candidate_regression_summary(
+    tasks: list[RowTask],
+    baseline_results: dict[int, EvalResult],
+    candidate_results: dict[int, EvalResult],
+    max_metric_drop: float,
+) -> dict[str, Any]:
+    """计算总体、单标签和逐 Case 回归门槛。"""
+    baseline_metrics = compute_metrics_with_warning_only_accuracy(tasks, baseline_results, 0.0)
+    candidate_metrics = compute_metrics_with_warning_only_accuracy(tasks, candidate_results, 0.0)
+    _, baseline_label_rows = compute_single_label_metrics(tasks, baseline_results)
+    _, candidate_label_rows = compute_single_label_metrics(tasks, candidate_results)
+    baseline_labels = {text(row["标签"]): row for row in baseline_label_rows}
+    candidate_labels = {text(row["标签"]): row for row in candidate_label_rows}
+
+    total = len(tasks)
+    baseline_valid = sum(is_valid_model_decision(baseline_results.get(task.row_num)) for task in tasks)
+    candidate_valid = sum(is_valid_model_decision(candidate_results.get(task.row_num)) for task in tasks)
+    complete = baseline_valid == total and candidate_valid == total
+
+    baseline_accuracy = overall_warning_accuracy(baseline_metrics)
+    candidate_accuracy = overall_warning_accuracy(candidate_metrics)
+    rate_pairs = {
+        "总体准确率": (baseline_accuracy, candidate_accuracy),
+        "正样本精确率": (baseline_metrics["正样本精确率"], candidate_metrics["正样本精确率"]),
+        "正样本召回率": (baseline_metrics["正样本召回率"], candidate_metrics["正样本召回率"]),
+        "预警标签召回率": (baseline_metrics["预警标签召回率"], candidate_metrics["预警标签召回率"]),
+    }
+    metric_checks = {
+        name: candidate + max_metric_drop >= baseline
+        for name, (baseline, candidate) in rate_pairs.items()
+    }
+
+    label_rows: list[dict[str, Any]] = []
+    for label in sorted(set(baseline_labels) | set(candidate_labels), key=single_label_sort_key):
+        baseline_row = baseline_labels.get(label, {})
+        candidate_row = candidate_labels.get(label, {})
+        support = int(baseline_row.get("原始含该标签样本量", candidate_row.get("原始含该标签样本量", 0)) or 0)
+        baseline_recall = float(baseline_row.get("召回率", 0.0) or 0.0)
+        candidate_recall = float(candidate_row.get("召回率", 0.0) or 0.0)
+        passed = support == 0 or candidate_recall + max_metric_drop >= baseline_recall
+        label_rows.append(
+            {
+                "标签": label,
+                "支持数": support,
+                "基线召回率": baseline_recall,
+                "候选召回率": candidate_recall,
+                "变化": candidate_recall - baseline_recall,
+                "通过": passed,
+            }
+        )
+
+    changes = [
+        regression_case_change(
+            task,
+            baseline_results.get(task.row_num),
+            candidate_results.get(task.row_num),
+        )[0]
+        for task in tasks
+    ]
+    fixed_count = sum(change == "修复" for change in changes)
+    regressed_count = sum(change in {"退化", "候选结果无效"} for change in changes)
+    all_checks_pass = complete and all(metric_checks.values()) and all(
+        row["通过"] for row in label_rows
+    )
+    improved = any(candidate > baseline + 1e-12 for baseline, candidate in rate_pairs.values())
+    improved = improved or int(candidate_metrics["误预警量"]) < int(baseline_metrics["误预警量"])
+    improved = improved or int(candidate_metrics["漏预警量"]) < int(baseline_metrics["漏预警量"])
+    improved = improved or any(row["变化"] > 1e-12 for row in label_rows)
+
+    if not complete:
+        decision = "回归未完成"
+    elif not all_checks_pass:
+        decision = "不建议采纳"
+    elif improved:
+        decision = "建议采纳"
+    else:
+        decision = "无明显变化"
+    return {
+        "complete": complete,
+        "decision": decision,
+        "baseline_valid": baseline_valid,
+        "candidate_valid": candidate_valid,
+        "total": total,
+        "baseline_metrics": baseline_metrics,
+        "candidate_metrics": candidate_metrics,
+        "rate_pairs": rate_pairs,
+        "metric_checks": metric_checks,
+        "label_rows": label_rows,
+        "fixed_cases": fixed_count,
+        "regressed_cases": regressed_count,
+        "max_metric_drop": max_metric_drop,
+    }
+
+
+def write_candidate_regression_summary_sheet(
+    wb: Any,
+    regression_version: str,
+    candidates: list[dict[str, str]],
+    args: argparse.Namespace,
+    summary: dict[str, Any],
+) -> None:
+    """把总体指标、单标签召回和最终建议写入同一回归对比 Sheet。"""
+    if REGRESSION_SUMMARY_SHEET in wb.sheetnames:
+        del wb[REGRESSION_SUMMARY_SHEET]
+    ws = wb.create_sheet(REGRESSION_SUMMARY_SHEET)
+    headers = ["类别", "指标/标签", "基线", "候选", "变化", "门槛结果", "说明"]
+    ws.append(headers)
+    candidate_ids = "、".join(text(item.get("候选资料ID")) for item in candidates)
+    audit_rows = [
+        ("审计", "回归版本", regression_version, "", "", "", "候选内容、模型配置和评测数据共同决定"),
+        ("审计", "候选资料ID", candidate_ids, "", "", "", "仅包含人工审核是否采纳=是的候选"),
+        ("审计", "模型", text(args.model), "", "", "", "与基线运行配置一致"),
+        ("审计", "评测范围", text(args.evaluation_scope), "", "", "", "复用当前基线评测范围"),
+        ("审计", "最大允许指标下降", summary["max_metric_drop"], "", "", "", "0 表示不允许总体或单标签召回下降"),
+        ("审计", "有效结果数", summary["baseline_valid"], summary["candidate_valid"], summary["candidate_valid"] - summary["baseline_valid"], "通过" if summary["complete"] else "未通过", f"目标样本数={summary['total']}"),
+    ]
+    for row in audit_rows:
+        append_audit_row(ws, row)
+
+    for name, (baseline, candidate) in summary["rate_pairs"].items():
+        append_audit_row(
+            ws,
+            [
+                "总体指标",
+                name,
+                baseline,
+                candidate,
+                candidate - baseline,
+                "通过" if summary["metric_checks"][name] else "未通过",
+                "候选值不得低于基线值减去允许下降量",
+            ],
+        )
+    for metric_name in ("误预警量", "漏预警量"):
+        baseline = int(summary["baseline_metrics"][metric_name])
+        candidate = int(summary["candidate_metrics"][metric_name])
+        append_audit_row(
+            ws,
+            ["错误量", metric_name, baseline, candidate, candidate - baseline, "仅展示", "负数表示错误减少"],
+        )
+    append_audit_row(
+        ws,
+        ["逐Case", "修复Case数", 0, summary["fixed_cases"], summary["fixed_cases"], "仅展示", "详见候选回归明细"],
+    )
+    append_audit_row(
+        ws,
+        ["逐Case", "退化Case数", 0, summary["regressed_cases"], summary["regressed_cases"], "仅展示", "详见候选回归明细"],
+    )
+    for row in summary["label_rows"]:
+        append_audit_row(
+            ws,
+            [
+                "单标签召回",
+                row["标签"],
+                row["基线召回率"],
+                row["候选召回率"],
+                row["变化"],
+                "通过" if row["通过"] else "未通过",
+                f"Ground Truth支持数={row['支持数']}",
+            ],
+        )
+    append_audit_row(
+        ws,
+        [
+            "最终结论",
+            "采纳建议",
+            "",
+            summary["decision"],
+            "",
+            "通过" if summary["decision"] == "建议采纳" else "未自动通过",
+            "只提供建议；程序不会修改正式提示词或 knowledge 目录",
+        ],
+    )
+    style_table_sheet(
+        ws,
+        headers,
+        {
+            "类别": 18,
+            "指标/标签": 28,
+            "基线": 24,
+            "候选": 24,
+            "变化": 18,
+            "门槛结果": 16,
+            "说明": 66,
+        },
+        {"说明"},
+        row_height=38,
+    )
+    for row_num in range(2, ws.max_row + 1):
+        if text(ws.cell(row_num, 1).value) in {"总体指标", "单标签召回"}:
+            for col_num in (3, 4, 5):
+                ws.cell(row_num, col_num).number_format = "0.00%"
+    if ws.max_row >= 2:
+        gate_col = get_column_letter(headers.index("门槛结果") + 1)
+        full_range = f"A2:{get_column_letter(len(headers))}{ws.max_row}"
+        ws.conditional_formatting.add(
+            full_range,
+            FormulaRule(
+                formula=[f'${gate_col}2="通过"'],
+                fill=PatternFill("solid", fgColor="E2F0D9"),
+            ),
+        )
+        ws.conditional_formatting.add(
+            full_range,
+            FormulaRule(
+                formula=[f'${gate_col}2="未通过"'],
+                fill=PatternFill("solid", fgColor="FCE8E6"),
+            ),
+        )
+
+
+def prepare_candidate_regression_context(
+    wb: Any,
+    tasks: list[RowTask],
+    baseline_results: dict[int, EvalResult],
+    args: argparse.Namespace,
+    prompt_text: str,
+) -> dict[str, Any]:
+    """准备候选回归版本、断点结果、待请求行和阻断原因。"""
+    candidates = accepted_candidate_records(wb)
+    issues: list[str] = []
+    candidate_prompt = ""
+    appendix = ""
+    regression_version = ""
+    if not candidates:
+        issues.append("候选资料 Sheet 中没有“是否采纳=是”的候选资料。")
+    else:
+        try:
+            candidate_prompt, appendix = build_candidate_regression_prompt(
+                prompt_text,
+                candidates,
+                int(args.candidate_max_prompt_chars),
+            )
+            regression_version = candidate_regression_version(
+                args,
+                candidate_prompt,
+                candidates,
+                tasks,
+            )
+        except RuntimeError as exc:
+            issues.append(str(exc))
+
+    invalid_baseline_rows = [
+        task.row_num
+        for task in tasks
+        if not is_valid_model_decision(baseline_results.get(task.row_num))
+    ]
+    if invalid_baseline_rows:
+        issues.append(
+            f"基线评测有 {len(invalid_baseline_rows)} 行尚无有效结果，必须先完成或重跑基线。"
+        )
+
+    candidate_results = (
+        read_candidate_regression_results(
+            wb,
+            regression_version,
+            rerun_errors=bool(getattr(args, "rerun_errors", False)),
+            force=bool(getattr(args, "candidate_force", False)),
+        )
+        if regression_version
+        else {}
+    )
+    pending_tasks = (
+        [task for task in tasks if task.row_num not in candidate_results]
+        if regression_version
+        else []
+    )
+    return {
+        "ready": not issues,
+        "issues": issues,
+        "candidates": candidates,
+        "candidate_prompt": candidate_prompt,
+        "appendix_chars": len(appendix),
+        "regression_version": regression_version,
+        "baseline_results": baseline_results,
+        "candidate_results": candidate_results,
+        "pending_tasks": pending_tasks,
+        "invalid_baseline_rows": invalid_baseline_rows,
+    }
+
+
+def save_candidate_regression_checkpoint(
+    wb: Any,
+    ws: Any,
+    col_map: dict[str, int],
+    tasks: list[RowTask],
+    context: dict[str, Any],
+    args: argparse.Namespace,
+    output_path: Path,
+) -> dict[str, Any]:
+    """重建候选回归明细与汇总并保存断点。"""
+    write_candidate_regression_detail_sheet(
+        wb,
+        ws,
+        col_map,
+        tasks,
+        context["baseline_results"],
+        context["candidate_results"],
+        context["regression_version"],
+    )
+    summary = candidate_regression_summary(
+        tasks,
+        context["baseline_results"],
+        context["candidate_results"],
+        float(args.candidate_max_metric_drop),
+    )
+    write_candidate_regression_summary_sheet(
+        wb,
+        context["regression_version"],
+        context["candidates"],
+        args,
+        summary,
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(output_path)
+    return summary
+
+
+def run_candidate_regression(
+    wb: Any,
+    ws: Any,
+    col_map: dict[str, int],
+    tasks: list[RowTask],
+    context: dict[str, Any],
+    args: argparse.Namespace,
+    output_path: Path,
+) -> tuple[dict[str, Any], bool]:
+    """断点可恢复地运行候选提示词，并返回汇总和是否被用户暂停。"""
+    if not context["ready"]:
+        raise RuntimeError("候选资料回归尚不能开始：\n- " + "\n- ".join(context["issues"]))
+    summary = save_candidate_regression_checkpoint(
+        wb,
+        ws,
+        col_map,
+        tasks,
+        context,
+        args,
+        output_path,
+    )
+    pending_tasks = context["pending_tasks"]
+    if not pending_tasks:
+        return summary, False
+
+    completed_this_run = 0
+    executor = ThreadPoolExecutor(max_workers=args.workers)
+    future_map = {
+        executor.submit(call_task, args, context["candidate_prompt"], task): task
+        for task in pending_tasks
+    }
+    paused = False
+    try:
+        for future in as_completed(future_map):
+            task = future_map[future]
+            try:
+                result = future.result()
+            except Exception as exc:
+                result = EvalResult(
+                    task.row_num,
+                    "",
+                    "",
+                    f"请求失败: {exc}",
+                    0.0,
+                    "",
+                    error=str(exc),
+                )
+            context["candidate_results"][task.row_num] = result
+            completed_this_run += 1
+            print(
+                f"[candidate-regression] {completed_this_run}/{len(pending_tasks)} "
+                f"row={task.row_num} warn={result.pred_warn} label={result.pred_label}",
+                flush=True,
+            )
+            if completed_this_run % args.save_every == 0:
+                summary = save_candidate_regression_checkpoint(
+                    wb,
+                    ws,
+                    col_map,
+                    tasks,
+                    context,
+                    args,
+                    output_path,
+                )
+                print(f"[candidate-checkpoint] saved: {output_path}", flush=True)
+    except KeyboardInterrupt:
+        paused = True
+        for future in future_map:
+            future.cancel()
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+        close_clients()
+
+    summary = save_candidate_regression_checkpoint(
+        wb,
+        ws,
+        col_map,
+        tasks,
+        context,
+        args,
+        output_path,
+    )
+    return summary, paused
+
+
 def write_evolution_summary_sheet(
     wb: Any,
     args: argparse.Namespace,
@@ -4530,6 +5745,78 @@ def run_knowledge_evolution_pipeline(
 # 14. 断点进度、指标重算与 Excel 持久化
 # =============================================================================
 
+def build_dry_run_summary(
+    ws: Any,
+    col_map: dict[str, int],
+    target_tasks: list[RowTask],
+    evaluation_tasks: list[RowTask],
+    result_by_row: dict[int, EvalResult],
+    args: argparse.Namespace,
+    run_config_report: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """生成不调用模型、不保存文件的任务量和归因调用量预览。"""
+    existing_badcases = extract_badcases(
+        ws,
+        col_map,
+        evaluation_tasks,
+        result_by_row,
+    )
+    analyzable_badcases = [
+        case
+        for case in existing_badcases
+        if "请求错误" not in case.case_types and "模型输出无效" not in case.case_types
+    ]
+    attribution_batches = 0
+    confidence_review_batches_max = 0
+    if bool(getattr(args, "analyze_gaps", False)) and analyzable_badcases:
+        batch_size = int(getattr(args, "gap_batch_size", 15))
+        attribution_batches = (
+            len(analyzable_badcases) + batch_size - 1
+        ) // batch_size
+        if not bool(getattr(args, "no_gap_confidence_review", False)):
+            confidence_review_batches_max = attribution_batches
+
+    completed_model_rows = sum(
+        task.row_num in result_by_row for task in target_tasks
+    )
+    completed_evaluation_rows = sum(
+        task.row_num in result_by_row for task in evaluation_tasks
+    )
+    summary = {
+        "mode": "dry-run",
+        "row_mode": (
+            "cumulative"
+            if bool(getattr(args, "cumulative_rounds", False)) or ORIGINAL_ROW_COL in col_map
+            else "independent"
+        ),
+        "model_request_tasks_total": len(target_tasks),
+        "completed_model_rows": completed_model_rows,
+        "pending_model_requests": len(target_tasks) - completed_model_rows,
+        "evaluation_scope": text(getattr(args, "evaluation_scope", "all-rounds")),
+        "evaluation_rows": len(evaluation_tasks),
+        "completed_evaluation_rows": completed_evaluation_rows,
+        "existing_badcases": len(existing_badcases),
+        "analyzable_badcases": len(analyzable_badcases),
+        "gap_analysis_enabled": bool(getattr(args, "analyze_gaps", False)),
+        "gap_batch_size": int(getattr(args, "gap_batch_size", 15)),
+        "estimated_attribution_calls": attribution_batches,
+        "estimated_confidence_review_calls_max": confidence_review_batches_max,
+        "estimate_scope_note": (
+            "BadCase和归因调用量只基于当前已有有效模型结果；待请求行完成后可能增加。"
+            if completed_evaluation_rows < len(evaluation_tasks)
+            else "BadCase和归因调用量基于当前全部评测结果。"
+        ),
+    }
+    if run_config_report is not None:
+        summary.update(
+            {
+                "run_config_status": run_config_report.get("status", ""),
+                "run_config_blocking": bool(run_config_report.get("blocking")),
+                "run_config_differences": run_config_report.get("differences", []),
+            }
+        )
+    return summary
+
 def append_resume_metrics(
     wb: Any,
     target_count: int,
@@ -4537,6 +5824,8 @@ def append_resume_metrics(
     current_completed_count: int,
     current_elapsed: float,
     cumulative_elapsed: float,
+    evaluation_scope: str = "all-rounds",
+    evaluation_count: int | None = None,
 ) -> None:
     """在“指标”Sheet 末尾追加断点续跑数量和本次/累计耗时。"""
     ws = wb["指标"]
@@ -4544,6 +5833,8 @@ def append_resume_metrics(
         ("断点续跑目标样本量", target_count, "本次输入范围内需要跑测的总行数"),
         ("断点续跑已完成样本量", completed_count, "已有模型结果或请求错误的行数"),
         ("断点续跑剩余样本量", target_count - completed_count, ""),
+        ("指标与BadCase评测范围", evaluation_scope, "source-row=每个原始输入行最后轮；final-round=每个会话最后轮；all-rounds=全部轮次"),
+        ("参与指标与BadCase评测量", evaluation_count if evaluation_count is not None else target_count, "该数量可能小于模型跑测任务量"),
         ("本次运行新增完成样本量", current_completed_count, ""),
         ("本次运行耗时（秒）", current_elapsed, "本次启动脚本后的墙钟时间"),
         ("累计断点续跑耗时（秒）", cumulative_elapsed, "已保存历史耗时 + 本次运行耗时"),
@@ -4562,6 +5853,8 @@ def save_checkpoint(
     previous_elapsed: float,
     current_started: float | None,
     current_completed_count: int,
+    evaluation_tasks: list[RowTask] | None = None,
+    evaluation_scope: str = "all-rounds",
 ) -> None:
     """计算当前指标并把整个工作簿保存到 output_path。
 
@@ -4574,10 +5867,13 @@ def save_checkpoint(
     # result_by_row 中包括成功结果和已记录的错误结果，二者都属于“已处理”。
     completed_tasks = [task for task in target_tasks if task.row_num in result_by_row]
 
+    # 模型请求进度按全部任务统计；指标和 BadCase 可以只看选定的评测范围。
+    metric_tasks = evaluation_tasks if evaluation_tasks is not None else target_tasks
+
     # 每个断点都重算指标，保证用户打开中间文件时看到的是当前最新口径。
-    metrics = compute_metrics_with_warning_only_accuracy(target_tasks, result_by_row, cumulative_elapsed)
+    metrics = compute_metrics_with_warning_only_accuracy(metric_tasks, result_by_row, cumulative_elapsed)
     write_metrics_sheet_cross_table(wb, metrics)
-    write_single_label_metrics_sheet(wb, target_tasks, result_by_row)
+    write_single_label_metrics_sheet(wb, metric_tasks, result_by_row)
     append_resume_metrics(
         wb=wb,
         target_count=len(target_tasks),
@@ -4585,6 +5881,8 @@ def save_checkpoint(
         current_completed_count=current_completed_count,
         current_elapsed=current_elapsed,
         cumulative_elapsed=cumulative_elapsed,
+        evaluation_scope=evaluation_scope,
+        evaluation_count=len(metric_tasks),
     )
     # 自动创建输出目录；wb.save 才是真正把内存工作簿写入磁盘的语句。
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4797,9 +6095,30 @@ def call_one_any_model(client: Any, args: argparse.Namespace, prompt_text: str, 
                 disable_thinking_config_for_run(args, exc)
                 continue
 
-            # 429 单独处理：随机等待后持续重试，不占用普通 max_retries 次数。
+            # 429 单独处理：随机等待后有界重试，不占用普通 max_retries 次数。
             if is_rate_limit_error(exc):
                 rate_limit_attempt += 1
+                max_rate_limit_retries = int(
+                    getattr(args, "max_rate_limit_retries", 20)
+                )
+                if rate_limit_attempt > max_rate_limit_retries:
+                    error_message = (
+                        f"请求失败: 连续限流 {rate_limit_attempt} 次，已超过最大重试次数 "
+                        f"{max_rate_limit_retries}。最后错误: {exc}"
+                    )
+                    print(
+                        f"[rate-limit-stop] row={task.row_num} {error_message}",
+                        flush=True,
+                    )
+                    return EvalResult(
+                        task.row_num,
+                        "",
+                        "",
+                        error_message,
+                        elapsed,
+                        raw,
+                        error=error_message,
+                    )
                 sleep_seconds = random.uniform(args.rate_limit_sleep_min, args.rate_limit_sleep_max)
                 print(
                     f"[rate-limit] row={task.row_num} attempt={rate_limit_attempt} elapsed={elapsed}s "
@@ -4863,9 +6182,6 @@ def main() -> int:
         )
         return 0
 
-    # 设置 PETA 客户端需要的 APP ID，并把纯数字 key 自动补成 peta- 前缀。
-    configure_env(args)
-
     # 规范化输入、提示词和输出路径。未指定输出时，使用模型+思考档位+时间戳命名。
     input_path = normalize_path(args.input, ".xlsx")
     prompt_path = normalize_path(args.prompt, ".txt")
@@ -4875,7 +6191,10 @@ def main() -> int:
         else stable_default_output_path(args, input_path, prompt_path)
     )
     if not args.output:
-        print(f"未指定 --output，将使用时间戳输出文件: {output_path}")
+        if args.dry_run:
+            print(f"未指定 --output，正式执行时将使用输出文件: {output_path}")
+        else:
+            print(f"未指定 --output，将使用时间戳输出文件: {output_path}")
 
     # 提示词既作为 system 消息，也用于解析“## A4【标题】”形式的标签别名。
     prompt_text = prompt_path.read_text(encoding="utf-8")
@@ -4904,8 +6223,14 @@ def main() -> int:
     add_label_alias_group("B1", "舆情", "舆情相关", "B1【舆情】", "B1【舆情相关】")
 
     # 默认允许断点续跑：若输出文件已存在，就读取它而不是重新读取原始输入。
-    # --gap-analysis-only 必须显式指定已有 --output，并且不会重新读取原始输入发起跑测。
-    if args.gap_analysis_only:
+    # 独立归因和候选回归都必须显式指定已有 --output，不重新读取原始输入发起基线跑测。
+    if args.validate_candidates:
+        if not args.output:
+            raise RuntimeError("--validate-candidates 必须同时指定已有的 --output 文件。")
+        if not output_path.exists():
+            raise FileNotFoundError(f"--validate-candidates 找不到输出文件: {output_path}")
+        source_path = output_path
+    elif args.gap_analysis_only:
         if not args.output:
             raise RuntimeError("--gap-analysis-only 必须同时指定已有的 --output 文件。")
         if not output_path.exists():
@@ -4913,7 +6238,15 @@ def main() -> int:
         source_path = output_path
     else:
         source_path = output_path if args.resume and output_path.exists() else input_path
-    if source_path == output_path:
+    if args.dry_run and args.validate_candidates:
+        print(f"预演已有输出文件的候选资料回归: {output_path}")
+    elif args.dry_run and source_path == output_path:
+        print(f"预演已有输出文件的断点状态: {output_path}")
+    elif args.dry_run:
+        print(f"预演新任务，不会创建输出文件: {output_path}")
+    elif args.validate_candidates:
+        print(f"检测到已有输出文件，进入候选资料回归: {output_path}")
+    elif source_path == output_path:
         print(f"检测到已有输出文件，进入断点续跑: {output_path}")
     else:
         print(f"新建断点续跑输出文件: {output_path}")
@@ -4961,8 +6294,156 @@ def main() -> int:
     elif args.cumulative_rounds:
         print("检测到断点续跑输出文件，沿用已展开的累计对话轮次。", flush=True)
 
-    # 把非空对话行转换为 RowTask。target_tasks 包含已完成和未完成的全部目标行。
+    # 把非空对话行转换为 RowTask。all_data_tasks 用于稳定的数据指纹，target_tasks 再应用 --max-rows。
+    all_data_tasks = collect_tasks(ws, col_map, max_row, 0)
     target_tasks = collect_tasks(ws, col_map, max_row, args.max_rows)
+    evaluation_tasks = select_evaluation_tasks(
+        ws,
+        col_map,
+        target_tasks,
+        args.evaluation_scope,
+    )
+    scope_counts = evaluation_scope_counts(ws, col_map, target_tasks)
+
+    # 运行配置锁只覆盖会改变模型结果含义的内容；并发、保存频率和归因参数仅作审计记录。
+    row_mode = "cumulative" if ORIGINAL_ROW_COL in col_map else "independent"
+    current_locked_config, current_run_parameters = build_run_configuration(
+        args,
+        input_path,
+        prompt_path,
+        output_path,
+        prompt_text,
+        all_data_tasks,
+        row_mode,
+    )
+    all_existing_results = collect_results(
+        ws,
+        col_map,
+        all_data_tasks,
+        rerun_errors=False,
+    )
+    preview_results = collect_results(
+        ws,
+        col_map,
+        target_tasks,
+        rerun_errors=args.rerun_errors,
+    )
+    preview_pending_count = len(target_tasks) - len(preview_results)
+    candidate_context: dict[str, Any] | None = None
+    candidate_pending_count = 0
+    if args.validate_candidates:
+        baseline_evaluation_results = {
+            task.row_num: all_existing_results[task.row_num]
+            for task in evaluation_tasks
+            if task.row_num in all_existing_results
+        }
+        candidate_context = prepare_candidate_regression_context(
+            wb,
+            evaluation_tasks,
+            baseline_evaluation_results,
+            args,
+            prompt_text,
+        )
+        if candidate_context["ready"]:
+            candidate_pending_count = len(candidate_context["pending_tasks"])
+    run_config_report = build_run_config_report(
+        wb,
+        current_locked_config,
+        has_existing_results=bool(all_existing_results),
+        pending_model_requests=0 if args.validate_candidates else preview_pending_count,
+        gap_analysis_only=args.gap_analysis_only,
+        adopt_legacy=args.adopt_run_config,
+        additional_model_requests=candidate_pending_count,
+    )
+    effective_pending_requests = (
+        candidate_pending_count if args.validate_candidates else preview_pending_count
+    )
+
+    if args.dry_run:
+        preview = build_dry_run_summary(
+            ws,
+            col_map,
+            target_tasks,
+            evaluation_tasks,
+            preview_results,
+            args,
+            run_config_report=run_config_report,
+        )
+        if candidate_context is not None:
+            preview["candidate_regression"] = {
+                "ready": candidate_context["ready"],
+                "issues": candidate_context["issues"],
+                "accepted_candidates": len(candidate_context["candidates"]),
+                "accepted_candidate_ids": [
+                    text(item.get("候选资料ID"))
+                    for item in candidate_context["candidates"]
+                ],
+                "regression_version": candidate_context["regression_version"],
+                "appendix_chars": candidate_context["appendix_chars"],
+                "baseline_evaluation_rows": len(evaluation_tasks),
+                "existing_candidate_results": len(candidate_context["candidate_results"]),
+                "pending_candidate_requests": len(candidate_context["pending_tasks"]),
+            }
+        print(json.dumps(preview, ensure_ascii=False, indent=2))
+        return 0
+
+    # 只有即将发送基线或候选请求时才阻断；纯指标重算和 gap-analysis-only 不混入新结果。
+    if run_config_report["blocking"]:
+        raise run_config_blocking_error(run_config_report)
+    print(
+        f"[run-config] status={run_config_report['status']} "
+        f"pending_model_requests={effective_pending_requests}",
+        flush=True,
+    )
+    write_run_config_sheet(
+        wb,
+        run_config_report.get("locked_for_sheet"),
+        current_run_parameters,
+        run_config_report,
+    )
+
+    # 配置冲突先于鉴权报错；只有后续确实可能调用模型时才要求 PETA 配置。
+    if run_config_report["will_request_model"] or args.analyze_gaps:
+        configure_env(args)
+
+    # 候选回归是独立模式：复用主表基线结果，只写候选回归明细和对比，不清空或覆盖主表。
+    if args.validate_candidates:
+        assert candidate_context is not None
+        regression_summary, paused = run_candidate_regression(
+            wb,
+            ws,
+            col_map,
+            evaluation_tasks,
+            candidate_context,
+            args,
+            output_path,
+        )
+        print(
+            json.dumps(
+                {
+                    "output": str(output_path),
+                    "status": (
+                        "candidate_regression_paused"
+                        if paused
+                        else (
+                            "candidate_regression_complete"
+                            if regression_summary["complete"]
+                            else "candidate_regression_incomplete"
+                        )
+                    ),
+                    "regression_version": candidate_context["regression_version"],
+                    "accepted_candidates": len(candidate_context["candidates"]),
+                    "completed_candidate_rows": len(candidate_context["candidate_results"]),
+                    "evaluation_rows": len(evaluation_tasks),
+                    "decision": regression_summary["decision"],
+                    "fixed_cases": regression_summary["fixed_cases"],
+                    "regressed_cases": regression_summary["regressed_cases"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 130 if paused else 0
 
     # --rerun-errors 只清空请求错误行的旧结果，让这些行重新进入 pending_tasks。
     for task in target_tasks:
@@ -4996,14 +6477,40 @@ def main() -> int:
         f"目标行数={len(target_tasks)}，已完成={len(result_by_row)}，待请求={len(pending_tasks)}，"
         f"workers={args.workers}，save_every={args.save_every}。"
     )
+    if args.cumulative_rounds or ORIGINAL_ROW_COL in col_map:
+        print(
+            "评测范围="
+            f"{args.evaluation_scope}，参与指标与BadCase={len(evaluation_tasks)}；"
+            f"全部展开轮次={scope_counts['all-rounds']}，"
+            f"原始行末轮={scope_counts['source-row']}，"
+            f"会话末轮={scope_counts['final-round']}。",
+            flush=True,
+        )
+    else:
+        print(
+            f"评测模式=逐行独立，输入行={len(target_tasks)}，"
+            f"参与指标与BadCase={len(evaluation_tasks)}；相同session_id不会合并。",
+            flush=True,
+        )
 
     # 独立分析模式只使用已有模型结果；即使仍有未完成行，也不再发起关键词预警请求。
     if args.gap_analysis_only:
+        save_checkpoint(
+            wb,
+            output_path,
+            target_tasks,
+            result_by_row,
+            previous_elapsed,
+            None,
+            0,
+            evaluation_tasks=evaluation_tasks,
+            evaluation_scope=args.evaluation_scope,
+        )
         evolution_summary = run_knowledge_evolution_pipeline(
             wb,
             ws,
             col_map,
-            target_tasks,
+            evaluation_tasks,
             result_by_row,
             args,
             prompt_text,
@@ -5014,8 +6521,13 @@ def main() -> int:
                 {
                     "output": str(output_path),
                     "status": "gap_analysis_complete",
-                    "completed_eval_rows": len(result_by_row),
+                    "completed_model_rows": len(result_by_row),
                     "target_rows": len(target_tasks),
+                    "evaluation_scope": args.evaluation_scope,
+                    "evaluation_rows": len(evaluation_tasks),
+                    "completed_evaluation_rows": sum(
+                        task.row_num in result_by_row for task in evaluation_tasks
+                    ),
                     "knowledge_evolution": evolution_summary,
                 },
                 ensure_ascii=False,
@@ -5033,6 +6545,8 @@ def main() -> int:
         previous_elapsed,
         None,
         0,
+        evaluation_tasks=evaluation_tasks,
+        evaluation_scope=args.evaluation_scope,
     )
 
     # 若所有任务均有结果，则无需创建线程池和客户端。
@@ -5041,7 +6555,7 @@ def main() -> int:
             wb,
             ws,
             col_map,
-            target_tasks,
+            evaluation_tasks,
             result_by_row,
             args,
             prompt_text,
@@ -5052,6 +6566,8 @@ def main() -> int:
                 {
                     "output": str(output_path),
                     "status": "already_complete",
+                    "evaluation_scope": args.evaluation_scope,
+                    "evaluation_rows": len(evaluation_tasks),
                     "knowledge_evolution": evolution_summary,
                 },
                 ensure_ascii=False,
@@ -5106,6 +6622,8 @@ def main() -> int:
                     previous_elapsed,
                     current_started,
                     current_completed_count,
+                    evaluation_tasks=evaluation_tasks,
+                    evaluation_scope=args.evaluation_scope,
                 )
                 print(f"[checkpoint] saved: {output_path}", flush=True)
 
@@ -5126,6 +6644,8 @@ def main() -> int:
             previous_elapsed,
             current_started,
             current_completed_count,
+            evaluation_tasks=evaluation_tasks,
+            evaluation_scope=args.evaluation_scope,
         )
         print(
             json.dumps(
@@ -5154,13 +6674,15 @@ def main() -> int:
         previous_elapsed,
         current_started,
         current_completed_count,
+        evaluation_tasks=evaluation_tasks,
+        evaluation_scope=args.evaluation_scope,
     )
 
     evolution_summary = run_knowledge_evolution_pipeline(
         wb,
         ws,
         col_map,
-        target_tasks,
+        evaluation_tasks,
         result_by_row,
         args,
         prompt_text,
@@ -5178,6 +6700,8 @@ def main() -> int:
                 "status": status,
                 "completed": completed_count,
                 "target": len(target_tasks),
+                "evaluation_scope": args.evaluation_scope,
+                "evaluation_rows": len(evaluation_tasks),
                 "knowledge_evolution": evolution_summary,
             },
             ensure_ascii=False,

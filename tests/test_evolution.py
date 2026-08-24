@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import importlib.util
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
@@ -152,6 +155,220 @@ class EvolutionPipelineTests(unittest.TestCase):
         serialized = repr(messages)
         self.assertIn("用户：我要曝光这件事", serialized)
         self.assertNotIn("用户明确表达公开传播意图", serialized)
+
+    def test_existing_reviewed_results_are_imported_and_audited(self) -> None:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "已有跑测结果"
+        headers = [
+            evo.INPUT_COL,
+            evo.INITIAL_LABEL_COL,
+            evo.REVIEW_LABEL_COL,
+            "人工标注理由",
+            evo.EXTERNAL_PRED_LABEL_COL,
+            evo.MODEL_DECLARED_WARN_COL,
+            evo.MODEL_ACCURACY_COL,
+        ]
+        sheet.append(headers)
+        sheet.append(
+            [
+                "用户：我要公开投诉",
+                "A4",
+                "B1",
+                "复核认为存在公开传播意图。",
+                '["A4"]',
+                "否",
+                "是",
+            ]
+        )
+        sheet.append(
+            [
+                "用户：普通咨询",
+                "B1",
+                "无标签",
+                "复核后确认不命中任何标签。",
+                "",
+                "否",
+                "是",
+            ]
+        )
+        sheet.append(
+            [
+                "用户：尚未完成复核",
+                "B1",
+                "",
+                "等待复核。",
+                "B1",
+                "是",
+                "是",
+            ]
+        )
+        col_map = evo.ensure_columns(
+            sheet,
+            headers,
+            [
+                evo.PRED_WARN_COL,
+                evo.PRED_LABEL_COL,
+                evo.ELAPSED_COL,
+                evo.REASON_COL,
+                "模型原始输出",
+                "请求错误",
+            ],
+        )
+        imported = evo.hydrate_external_model_results(
+            sheet,
+            col_map,
+            sheet.max_row,
+        )
+        self.assertEqual(2, imported["copied_label_rows"])
+        self.assertEqual(3, imported["copied_warning_rows"])
+
+        tasks = evo.collect_tasks(sheet, col_map, sheet.max_row, 0)
+        self.assertEqual("B1", tasks[0].true_label)
+        self.assertEqual("A4", tasks[0].initial_label)
+        self.assertEqual(evo.REVIEW_LABEL_COL, tasks[0].ground_truth_source)
+        self.assertTrue(tasks[1].ground_truth_valid)
+        self.assertFalse(tasks[2].ground_truth_valid)
+        self.assertEqual("", tasks[2].true_label)
+
+        results = evo.collect_results(sheet, col_map, tasks)
+        self.assertEqual(evo.WARN, results[2].pred_warn)
+        self.assertEqual("A4", results[2].pred_label)
+        self.assertEqual(evo.NOT_WARN, results[3].pred_warn)
+        self.assertEqual("准确", evo.recomputed_accuracy(tasks[1], results[3]))
+
+        evaluation_tasks = [task for task in tasks if task.ground_truth_valid]
+        badcases = evo.extract_badcases(sheet, col_map, evaluation_tasks, results)
+        self.assertEqual(1, len(badcases))
+        case = badcases[0]
+        self.assertEqual(2, case.row_num)
+        self.assertEqual(
+            ["标签替换", "模型内部矛盾", "准确性标记冲突"],
+            case.case_types,
+        )
+        self.assertEqual("P1", case.priority)
+        self.assertEqual("不准确", case.computed_accuracy)
+
+        analyses = {
+            case.badcase_id: evo.default_badcase_analysis(case, "GE-test")
+        }
+        evo.write_badcase_sheet(workbook, badcases, analyses, {})
+        badcase_ws = workbook[evo.BADCASE_SHEET]
+        self.assertEqual(len(evo.BADCASE_HEADERS), badcase_ws.max_column)
+        badcase_headers = {
+            badcase_ws.cell(1, col).value: col
+            for col in range(1, badcase_ws.max_column + 1)
+        }
+        self.assertEqual(
+            "否",
+            badcase_ws.cell(
+                2,
+                badcase_headers[evo.MODEL_DECLARED_WARN_COL],
+            ).value,
+        )
+        self.assertEqual(
+            "不准确",
+            badcase_ws.cell(2, badcase_headers["重新计算准确性"]).value,
+        )
+
+        evo.write_data_quality_audit_sheet(workbook, tasks, results)
+        audit_ws = workbook[evo.DATA_AUDIT_SHEET]
+        self.assertEqual(len(evo.DATA_AUDIT_HEADERS), audit_ws.max_column)
+        audit_headers = {
+            audit_ws.cell(1, col).value: col
+            for col in range(1, audit_ws.max_column + 1)
+        }
+        self.assertIn(
+            "复核标签缺失",
+            audit_ws.cell(4, audit_headers["审计问题"]).value,
+        )
+        self.assertEqual(
+            "排除：复核标签缺失",
+            audit_ws.cell(4, audit_headers["正式指标状态"]).value,
+        )
+
+    def test_boolean_inaccuracy_accepts_partial_label_match(self) -> None:
+        self.assertTrue(evo.accuracy_marker_agrees("否", "部分准确"))
+        self.assertFalse(evo.accuracy_marker_agrees("是", "部分准确"))
+
+    def test_gap_analysis_only_dry_run_accepts_external_reviewed_columns(self) -> None:
+        with TemporaryDirectory() as temporary_directory:
+            temp_dir = Path(temporary_directory)
+            workbook_path = temp_dir / "external_results.xlsx"
+            prompt_path = temp_dir / "prompt.txt"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.append(
+                [
+                    evo.INPUT_COL,
+                    evo.INITIAL_LABEL_COL,
+                    evo.REVIEW_LABEL_COL,
+                    "人工标注理由",
+                    evo.EXTERNAL_PRED_LABEL_COL,
+                    evo.MODEL_DECLARED_WARN_COL,
+                    evo.MODEL_ACCURACY_COL,
+                ]
+            )
+            sheet.append(
+                [
+                    "用户：我要曝光",
+                    "A4",
+                    "B1",
+                    "存在公开传播意图。",
+                    "A4",
+                    "是",
+                    "否",
+                ]
+            )
+            sheet.append(
+                [
+                    "用户：普通咨询",
+                    "无标签",
+                    "无标签",
+                    "不含预警证据。",
+                    "",
+                    "否",
+                    "是",
+                ]
+            )
+            sheet.append(
+                [
+                    "用户：复核尚未完成",
+                    "B1",
+                    "",
+                    "等待复核。",
+                    "B1",
+                    "是",
+                    "是",
+                ]
+            )
+            workbook.save(workbook_path)
+            prompt_path.write_text("## A4【服务问题】\n## B1【舆情】\n", encoding="utf-8")
+
+            original_argv = sys.argv
+            stdout = StringIO()
+            try:
+                sys.argv = [
+                    str(MODULE_PATH),
+                    "--output",
+                    str(workbook_path),
+                    "--prompt",
+                    str(prompt_path),
+                    "--gap-analysis-only",
+                    "--dry-run",
+                ]
+                with redirect_stdout(stdout):
+                    return_code = evo.main()
+            finally:
+                sys.argv = original_argv
+
+            self.assertEqual(0, return_code)
+            output = stdout.getvalue()
+            self.assertIn('"completed_model_rows": 3', output)
+            self.assertIn('"pending_model_requests": 0', output)
+            self.assertIn('"evaluation_rows": 2', output)
+            self.assertIn('"missing_review_label_rows": 1', output)
+            self.assertIn('"existing_badcases": 1', output)
 
     def test_annotation_reason_has_separate_digest_and_analysis_version(self) -> None:
         first = evo.RowTask(2, 1, "用户：我要曝光", "B1", "理由一")
@@ -574,6 +791,7 @@ class EvolutionPipelineTests(unittest.TestCase):
             self.assertEqual(4, summary["badcases_with_annotation_reason"])
             saved = load_workbook(output_path, read_only=False, data_only=False)
             for sheet_name in (
+                evo.DATA_AUDIT_SHEET,
                 evo.BADCASE_SHEET,
                 evo.GAP_SHEET,
                 evo.CANDIDATE_SHEET,

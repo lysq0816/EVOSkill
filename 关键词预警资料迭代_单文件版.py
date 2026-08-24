@@ -10,7 +10,8 @@
 5. 模型只输出命中的标签；程序完成标签归一化并派生“是否预警”：
    标签为空或仅命中【3-4】时不预警，其余情况预警。
 6. 把结果写回主数据 Sheet，生成“指标”和“单标签统计”Sheet，并按配置实时保存。
-7. 确定性提取漏预警、误预警、标签漏召、标签误报和请求错误，输出“BadCase分析”。
+7. 以复核标签为最终 Ground Truth，确定性提取漏预警、误预警、标签漏召、标签误报、
+   标签替换及结果字段冲突，输出“数据质量审计”和“BadCase分析”。
 8. 可选 ``--analyze-gaps``：归因、聚类并生成“Knowledge Gap”和“候选资料”，
    但绝不自动改写正式提示词或资料文件。
 9. 可选 ``--validate-candidates``：把人工采纳的候选资料临时追加到提示词，独立回归并
@@ -18,7 +19,8 @@
 
 主要输入
 ========
-- Excel 必需列：给模型的输入对话、原始标签。
+- Excel 必需列：给模型的输入对话，以及复核标签/原始标签/标注结果之一。
+- 已有结果可直接使用：新模型判断的标签、模型认为是否预警、模型判断是否准确。
 - 累计轮次模式还需要 keyid/key_id/sessionid/session_id/会话id/会话ID 之一。
 - 提示词 TXT：作为模型 system 消息，同时用于建立标签编码与中文标题别名。
 
@@ -27,6 +29,7 @@
 - 主数据 Sheet：程序派生的是否预警、模型标签、耗时、规则判定依据、模型原始输出、请求错误。
 - 指标 Sheet：总体 TP/FP/FN/TN、正负样本准召率、错误量和断点进度。
 - 单标签统计 Sheet：每个标签独立计算 TP/FP/FN/TN、精确率和召回率。
+- 数据质量审计：逐行核对初标、复核标签、模型自报预警和历史准确性标记。
 - BadCase分析：逐 Case 的失败类型、模型归因和人工复核字段。
 - Knowledge Gap：由多个真实 Case 支持的共性资料缺口。
 - 候选资料：达到最小支持数、等待人工审核的资料建议。
@@ -91,7 +94,27 @@ DEFAULT_KNOWLEDGE_DIR = ROOT / "knowledge"
 
 INPUT_COL = "给模型的输入对话"
 TRUE_LABEL_COL = "原始标签"
+INITIAL_LABEL_COL = "标注结果"
+REVIEW_LABEL_COL = "复核标签"
 GROUND_TRUTH_REASON_COL = "Ground Truth标注理由"
+INITIAL_LABEL_COL_CANDIDATES = (
+    INITIAL_LABEL_COL,
+    TRUE_LABEL_COL,
+    "初始标签",
+    "人工标注结果",
+)
+GROUND_TRUTH_COL_CANDIDATES = (
+    TRUE_LABEL_COL,
+    INITIAL_LABEL_COL,
+    "人工标注结果",
+    "初始标签",
+)
+REVIEW_LABEL_COL_CANDIDATES = (
+    REVIEW_LABEL_COL,
+    "最终复核标签",
+    "审核标签",
+    "复审标签",
+)
 ANNOTATION_REASON_COL_CANDIDATES = (
     "人工标注理由",
     "标注理由",
@@ -107,6 +130,26 @@ ANNOTATION_REASON_COL_CANDIDATES = (
 )
 PRED_WARN_COL = "是否预警"
 PRED_LABEL_COL = "判断的标签"
+EXTERNAL_PRED_LABEL_COL = "新模型判断的标签"
+MODEL_DECLARED_WARN_COL = "模型认为是否预警"
+MODEL_ACCURACY_COL = "模型判断是否准确"
+EXTERNAL_PRED_LABEL_COL_CANDIDATES = (
+    EXTERNAL_PRED_LABEL_COL,
+    "新模型标签",
+    "模型判断标签",
+    "模型预测标签",
+)
+MODEL_DECLARED_WARN_COL_CANDIDATES = (
+    MODEL_DECLARED_WARN_COL,
+    "新模型认为是否预警",
+    "模型是否预警",
+)
+MODEL_ACCURACY_COL_CANDIDATES = (
+    MODEL_ACCURACY_COL,
+    "新模型判断是否准确",
+    "模型是否准确",
+    "判断是否准确",
+)
 ELAPSED_COL = "单条数据的从读取到判别需要时间"
 REASON_COL = "程序判定依据"
 LEGACY_REASON_COL = "判断的理由"
@@ -165,16 +208,18 @@ NO_LABEL_HINTS = (
 LABEL_ALIASES: dict[str, set[str]] = {}
 
 BADCASE_SHEET = "BadCase分析"
+DATA_AUDIT_SHEET = "数据质量审计"
 GAP_SHEET = "Knowledge Gap"
 CANDIDATE_SHEET = "候选资料"
 EVO_SUMMARY_SHEET = "资料迭代概览"
 REGRESSION_SUMMARY_SHEET = "候选回归对比"
 REGRESSION_DETAIL_SHEET = "候选回归明细"
 RUN_CONFIG_SHEET = "运行配置"
-RUN_CONFIG_SCHEMA_VERSION = "1"
-EVALUATION_PROTOCOL_VERSION = "label-only-derived-warning-v1"
+RUN_CONFIG_SCHEMA_VERSION = "2"
+EVALUATION_PROTOCOL_VERSION = "reviewed-ground-truth-audit-v2"
 GENERATED_ANALYSIS_SHEETS = {
     BADCASE_SHEET,
+    DATA_AUDIT_SHEET,
     GAP_SHEET,
     CANDIDATE_SHEET,
     EVO_SUMMARY_SHEET,
@@ -312,6 +357,12 @@ class RowTask:
     dialogue: str
     true_label: str
     annotation_reason: str = ""
+    initial_label: str = ""
+    review_label: str = ""
+    ground_truth_source: str = TRUE_LABEL_COL
+    ground_truth_valid: bool = True
+    model_declared_warning: str = ""
+    manual_accuracy: str = ""
 
 
 @dataclass
@@ -350,6 +401,15 @@ class BadCaseRecord:
     model_reason: str
     raw_output: str
     request_error: str
+    initial_label: str = ""
+    review_label: str = ""
+    ground_truth_source: str = TRUE_LABEL_COL
+    actual_warn: str = ""
+    model_declared_warning: str = ""
+    computed_accuracy: str = ""
+    manual_accuracy: str = ""
+    consistency_issues: list[str] | None = None
+    priority: str = ""
 
     @property
     def target_labels(self) -> list[str]:
@@ -671,8 +731,16 @@ def is_retryable_network_error(exc: Exception) -> bool:
 # =============================================================================
 
 def split_labels(label: str) -> list[str]:
-    """按照中英文逗号、分号、斜杠、顿号或换行拆分多标签文本。"""
-    parts = re.split(r"[，,;；/、\n]+", text(label))
+    """拆分多标签文本，同时兼容外部跑测常见的 JSON 字符串数组。"""
+    raw = text(label)
+    if raw.startswith("[") and raw.endswith("]"):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return [text(item) for item in parsed if text(item)]
+        except Exception:
+            pass
+    parts = re.split(r"[，,;；/、\n]+", raw)
     return [part.strip() for part in parts if part.strip()]
 
 
@@ -1638,6 +1706,8 @@ def task_dataset_sha256(tasks: list[RowTask]) -> str:
             "row_num": task.row_num,
             "dialogue": task.dialogue,
             "true_label": task.true_label,
+            "ground_truth_source": task.ground_truth_source,
+            "ground_truth_valid": task.ground_truth_valid,
         }
         for task in tasks
     ]
@@ -1709,7 +1779,9 @@ def build_run_configuration(
         "输入数据SHA256": task_dataset_sha256(all_tasks),
         "输入模式": row_mode,
         "输入列": INPUT_COL,
-        "Ground Truth列": TRUE_LABEL_COL,
+        "Ground Truth列": "、".join(
+            unique_keep_order(task.ground_truth_source for task in all_tasks)
+        ) or TRUE_LABEL_COL,
     }
     current = {
         "输入文件": str(input_path),
@@ -1737,6 +1809,18 @@ def build_run_configuration(
         "人工标注理由样本数": str(sum(bool(task.annotation_reason) for task in all_tasks)),
         "人工标注理由SHA256": annotation_reason_dataset_sha256(all_tasks),
         "人工标注理由用途": "仅用于事后归因、候选资料和审计，不进入标签模型输入",
+        "复核标签缺失样本数": str(
+            sum(not task.ground_truth_valid for task in all_tasks)
+        ),
+        "初标与复核改标样本数": str(
+            sum(initial_review_relation(task) == "复核已改标" for task in all_tasks)
+        ),
+        "外部模型预警字段样本数": str(
+            sum(bool(task.model_declared_warning) for task in all_tasks)
+        ),
+        "外部准确性标记样本数": str(
+            sum(bool(task.manual_accuracy) for task in all_tasks)
+        ),
     }
     return locked, current
 
@@ -2123,25 +2207,92 @@ def clear_result(ws: Any, col_map: dict[str, int], row_num: int) -> None:
 # =============================================================================
 
 def collect_tasks(ws: Any, col_map: dict[str, int], max_row: int, max_rows: int) -> list[RowTask]:
-    """收集非空对话行并生成 RowTask 列表；max_rows 为 0 时不限制数量。"""
+    """收集非空对话行并生成 RowTask 列表；max_rows 为 0 时不限制数量。
+
+    存在“复核标签”列时，它是唯一 Ground Truth；空复核标签会标记为未完成复核，
+    不回退到初始“标注结果”。没有复核列的历史文件继续使用“原始标签/标注结果”。
+    """
     tasks: list[RowTask] = []
+    review_label_col = find_col_case_insensitive(
+        col_map,
+        REVIEW_LABEL_COL_CANDIDATES,
+    )
+    fallback_ground_truth_col = find_col_case_insensitive(
+        col_map,
+        GROUND_TRUTH_COL_CANDIDATES,
+    )
+    initial_label_col = find_col_case_insensitive(
+        col_map,
+        INITIAL_LABEL_COL_CANDIDATES,
+    )
     annotation_reason_col = find_col_case_insensitive(
         col_map,
         ANNOTATION_REASON_COL_CANDIDATES,
     )
+    model_declared_warning_col = find_col_case_insensitive(
+        col_map,
+        MODEL_DECLARED_WARN_COL_CANDIDATES,
+    )
+    manual_accuracy_col = find_col_case_insensitive(
+        col_map,
+        MODEL_ACCURACY_COL_CANDIDATES,
+    )
+    if review_label_col is None and fallback_ground_truth_col is None:
+        raise RuntimeError(
+            "输入文件缺少 Ground Truth 列；需要“复核标签”“原始标签”或“标注结果”。"
+        )
+
     for row_num in range(2, max_row + 1):
         dialogue = text(ws.cell(row_num, col_map[INPUT_COL]).value)
         if not dialogue:
             continue
+        initial_label = (
+            text(ws.cell(row_num, initial_label_col).value)
+            if initial_label_col is not None
+            else ""
+        )
+        review_label = (
+            text(ws.cell(row_num, review_label_col).value)
+            if review_label_col is not None
+            else ""
+        )
+        if review_label_col is not None:
+            true_label = review_label
+            ground_truth_source = REVIEW_LABEL_COL
+            # 无标签负样本应明确写“无标签/不预警”；空白表示尚未完成复核。
+            ground_truth_valid = bool(review_label)
+        else:
+            assert fallback_ground_truth_col is not None
+            true_label = text(ws.cell(row_num, fallback_ground_truth_col).value)
+            ground_truth_source = column_header_for_index(
+                col_map,
+                fallback_ground_truth_col,
+            ) or TRUE_LABEL_COL
+            # 兼容历史数据：旧文件中的空“原始标签”仍按负样本处理。
+            ground_truth_valid = True
         tasks.append(
             RowTask(
                 row_num=row_num,
                 index=row_num - 1,
                 dialogue=dialogue,
-                true_label=text(ws.cell(row_num, col_map[TRUE_LABEL_COL]).value),
+                true_label=true_label,
                 annotation_reason=(
                     text(ws.cell(row_num, annotation_reason_col).value)
                     if annotation_reason_col is not None
+                    else ""
+                ),
+                initial_label=initial_label,
+                review_label=review_label,
+                ground_truth_source=ground_truth_source,
+                ground_truth_valid=ground_truth_valid,
+                model_declared_warning=(
+                    text(ws.cell(row_num, model_declared_warning_col).value)
+                    if model_declared_warning_col is not None
+                    else ""
+                ),
+                manual_accuracy=(
+                    text(ws.cell(row_num, manual_accuracy_col).value)
+                    if manual_accuracy_col is not None
                     else ""
                 ),
             )
@@ -2174,6 +2325,105 @@ def find_col_case_insensitive(col_map: dict[str, int], candidates: tuple[str, ..
         if idx:
             return idx
     return None
+
+
+def column_header_for_index(col_map: dict[str, int], col_idx: int) -> str:
+    """根据列号返回原工作簿表头；主要用于审计 Ground Truth 来源。"""
+    for header, index in col_map.items():
+        if index == col_idx:
+            return header
+    return ""
+
+
+def normalize_warning_value(value: object) -> str:
+    """把外部“模型认为是否预警”统一为“是/否”；无法识别时返回空。"""
+    raw = text(value)
+    compact = re.sub(r"[\s_\-]+", "", raw).lower()
+    no_values = {
+        "否",
+        "不预警",
+        "无需预警",
+        "不需要预警",
+        "false",
+        "no",
+        "0",
+    }
+    yes_values = {
+        "是",
+        "预警",
+        "需要预警",
+        "应预警",
+        "true",
+        "yes",
+        "1",
+    }
+    if compact in no_values:
+        return NOT_WARN
+    if compact in yes_values:
+        return WARN
+    return ""
+
+
+def normalize_accuracy_value(value: object) -> str:
+    """把人工/历史准确性标记统一为“准确/部分准确/不准确”。"""
+    raw = text(value)
+    compact = re.sub(r"[\s_\-]+", "", raw).lower()
+    if compact in {"准确", "正确", "是", "对", "通过", "true", "yes", "1"}:
+        return "准确"
+    if compact in {"部分准确", "部分正确", "半对", "partial"}:
+        return "部分准确"
+    if compact in {
+        "不准确",
+        "错误",
+        "不正确",
+        "否",
+        "错",
+        "未通过",
+        "false",
+        "no",
+        "0",
+    }:
+        return "不准确"
+    return ""
+
+
+def hydrate_external_model_results(
+    ws: Any,
+    col_map: dict[str, int],
+    max_row: int,
+) -> dict[str, int]:
+    """把外部跑测列复制到程序标准结果列，保留原列作为审计证据。
+
+    只有标准结果单元格为空时才补值，绝不覆盖本程序已有断点。模型标签为空但
+    “模型认为是否预警=否”时，标准预警列会成为该负样本的完成标记。
+    """
+    external_label_col = find_col_case_insensitive(
+        col_map,
+        EXTERNAL_PRED_LABEL_COL_CANDIDATES,
+    )
+    external_warning_col = find_col_case_insensitive(
+        col_map,
+        MODEL_DECLARED_WARN_COL_CANDIDATES,
+    )
+    copied_labels = 0
+    copied_warnings = 0
+    for row_num in range(2, max_row + 1):
+        if external_label_col is not None:
+            external_label = text(ws.cell(row_num, external_label_col).value)
+            if external_label and not text(ws.cell(row_num, col_map[PRED_LABEL_COL]).value):
+                ws.cell(row_num, col_map[PRED_LABEL_COL], external_label)
+                copied_labels += 1
+        if external_warning_col is not None:
+            external_warning = normalize_warning_value(
+                ws.cell(row_num, external_warning_col).value
+            )
+            if external_warning and not text(ws.cell(row_num, col_map[PRED_WARN_COL]).value):
+                ws.cell(row_num, col_map[PRED_WARN_COL], external_warning)
+                copied_warnings += 1
+    return {
+        "copied_label_rows": copied_labels,
+        "copied_warning_rows": copied_warnings,
+    }
 
 
 def evaluation_group_value(
@@ -2533,10 +2783,23 @@ def compute_metrics_with_warning_only_accuracy(
     pending_count = 0
     invalid_decision_count = 0
     error_count = 0
+    exact_label_match_count = 0
+    partial_label_match_count = 0
+    review_changed_count = 0
+    declared_warning_count = 0
+    declared_warning_conflict_count = 0
+    manual_accuracy_count = 0
+    manual_accuracy_conflict_count = 0
 
     for task in tasks:
         result = result_by_row.get(task.row_num)
         true_label = text(task.true_label)
+        if initial_review_relation(task) == "复核已改标":
+            review_changed_count += 1
+        if normalize_warning_value(task.model_declared_warning):
+            declared_warning_count += 1
+        if normalize_accuracy_value(task.manual_accuracy):
+            manual_accuracy_count += 1
         if not true_label:
             blank_negative_count += 1
         if is_undeterminable_standard(true_label):
@@ -2562,6 +2825,16 @@ def compute_metrics_with_warning_only_accuracy(
             continue
 
         evaluated_total += 1
+        accuracy = recomputed_accuracy(task, result)
+        if accuracy == "准确":
+            exact_label_match_count += 1
+        elif accuracy == "部分准确":
+            partial_label_match_count += 1
+        issues = result_consistency_issues(task, result)
+        if "模型内部矛盾" in issues:
+            declared_warning_conflict_count += 1
+        if "准确性标记冲突" in issues:
+            manual_accuracy_conflict_count += 1
         pred_warn = is_effective_warning_result(result)
         if actual_warn and pred_warn:
             warning_tp += 1
@@ -2609,6 +2882,14 @@ def compute_metrics_with_warning_only_accuracy(
         "负样本召回率": negative_recall,
         "误预警量": warning_fp,
         "漏预警量": warning_fn,
+        "标签完全匹配量": exact_label_match_count,
+        "标签完全匹配率": safe_ratio(exact_label_match_count, evaluated_total),
+        "标签部分匹配量": partial_label_match_count,
+        "初标与复核改标量": review_changed_count,
+        "模型自报预警样本量": declared_warning_count,
+        "模型自报预警冲突量": declared_warning_conflict_count,
+        "已有准确性标记样本量": manual_accuracy_count,
+        "准确性标记冲突量": manual_accuracy_conflict_count,
         # 保留旧键，避免下游读取脚本失效；数值采用本次图示新口径。
         "有原始标签样本量": total - blank_negative_count,
         "未参与指标空原始标签样本量": 0,
@@ -2802,6 +3083,14 @@ def write_metrics_sheet_cross_table(wb: Any, metrics: dict[str, Any]) -> None:
         ("可判定复核正样本总数", metrics["可判定复核正样本总数"], "可判定样本中应该预警的数量", "包含尚未完成或请求错误的任务"),
         ("可判定复核负样本总数", metrics["可判定复核负样本总数"], "可判定样本中不应该预警的数量", "空原始标签计入负样本"),
         ("参与预警指标有效样本量", metrics["参与预警指标有效样本量"], "TP + FP + FN + TN", "只纳入已产出有效标签并成功派生预警结果的可判定样本"),
+        ("标签完全匹配量", metrics["标签完全匹配量"], "复核标签集合 = 模型标签集合", "比只判断是否预警更严格"),
+        ("标签完全匹配率", metrics["标签完全匹配率"], "标签完全匹配量 / 有效样本量", "多标签必须完全一致"),
+        ("标签部分匹配量", metrics["标签部分匹配量"], "标签集合有交集但不完全相同", "通常对应标签漏召、误报或混淆"),
+        ("初标与复核改标量", metrics["初标与复核改标量"], "初始标注标签集合 != 复核标签集合", "用于观察标注口径变化，不直接归责模型"),
+        ("模型自报预警样本量", metrics["模型自报预警样本量"], "可识别的“模型认为是否预警”字段", "只作交叉核验"),
+        ("模型自报预警冲突量", metrics["模型自报预警冲突量"], "模型自报预警 != 根据模型标签派生预警", "此类问题按结果字段一致性审计"),
+        ("已有准确性标记样本量", metrics["已有准确性标记样本量"], "可识别的“模型判断是否准确”字段", "不作为正式准确性来源"),
+        ("准确性标记冲突量", metrics["准确性标记冲突量"], "已有标记与标签集合重算结果不一致", "需要核对历史判断口径或数据"),
         ("Ground Truth正样本数（有效结果口径）", metrics["Ground Truth正样本数"], "TP + FN", "对应混淆矩阵正样本行合计"),
         ("程序派生正样本数", metrics["模型标注正样本数"], "TP + FP", "对应混淆矩阵程序派生正样本列合计"),
         ("正样本预测正确数（TP）", metrics["正样本预测正确数"], "Ground Truth与程序派生结果均为预警", ""),
@@ -2825,7 +3114,7 @@ def write_metrics_sheet_cross_table(wb: Any, metrics: dict[str, Any]) -> None:
             cell = ws.cell(row_idx, col_idx, value)
             cell.border = border
             cell.alignment = left_wrap if col_idx in (1, 3, 4) else center
-        if values[0] == "预警标签召回率":
+        if values[0] in {"预警标签召回率", "标签完全匹配率"}:
             ws.cell(row_idx, 2).number_format = "0.00%"
 
     ws.column_dimensions["A"].width = 34
@@ -2964,16 +3253,26 @@ def write_single_label_metrics_sheet(
 
 BADCASE_HEADERS = [
     "BadCase ID",
+    "优先级",
     "主表行号",
     "原始行号",
     "session_id/keyid",
     "业务线",
     "累计轮次",
     "BadCase类型",
+    "初始标注标签",
+    REVIEW_LABEL_COL,
     "Ground Truth标签",
+    "Ground Truth来源",
+    "初标与复核关系",
     GROUND_TRUTH_REASON_COL,
+    "Ground Truth是否预警",
     "程序派生是否预警",
+    MODEL_DECLARED_WARN_COL,
     "模型标签",
+    "重新计算准确性",
+    MODEL_ACCURACY_COL,
+    "一致性问题",
     "漏召标签",
     "误报标签",
     "给模型的输入对话",
@@ -3007,6 +3306,25 @@ BADCASE_HEADERS = [
     "人工归因",
     "Ground Truth版本",
     "人工备注",
+]
+
+DATA_AUDIT_HEADERS = [
+    "主表行号",
+    "正式指标状态",
+    "审计问题",
+    "初始标注标签",
+    REVIEW_LABEL_COL,
+    "Ground Truth标签",
+    "Ground Truth来源",
+    "初标与复核关系",
+    GROUND_TRUTH_REASON_COL,
+    "Ground Truth是否预警",
+    "模型标签",
+    "程序派生是否预警",
+    MODEL_DECLARED_WARN_COL,
+    "重新计算准确性",
+    MODEL_ACCURACY_COL,
+    "给模型的输入对话",
 ]
 
 GAP_HEADERS = [
@@ -3152,6 +3470,84 @@ def badcase_identifier(task: RowTask, result: EvalResult) -> str:
     return f"BC-{task.row_num:06d}-{digest}"
 
 
+def recomputed_accuracy(task: RowTask, result: EvalResult | None) -> str:
+    """根据复核标签与模型标签集合重算准确性，不采信现有准确性字段。"""
+    if not task.ground_truth_valid or result is None or not is_valid_model_decision(result):
+        return "不可判定"
+    true_set = canonical_issue_label_set(task.true_label)
+    pred_set = canonical_issue_label_set(result.pred_label)
+    if true_set == pred_set:
+        return "准确"
+    if true_set & pred_set:
+        return "部分准确"
+    return "不准确"
+
+
+def accuracy_marker_agrees(manual_value: object, computed_value: str) -> bool | None:
+    """比较二值/三值准确性标记；无有效人工标记时返回 None。"""
+    manual = normalize_accuracy_value(manual_value)
+    if not manual or computed_value == "不可判定":
+        return None
+    if manual == "准确":
+        return computed_value == "准确"
+    if manual == "部分准确":
+        return computed_value == "部分准确"
+    return computed_value in {"部分准确", "不准确"}
+
+
+def result_consistency_issues(task: RowTask, result: EvalResult | None) -> list[str]:
+    """返回模型自报预警、准确性标记与确定性重算之间的冲突。"""
+    issues: list[str] = []
+    if result is None:
+        return issues
+    declared_warning = normalize_warning_value(task.model_declared_warning)
+    if declared_warning and is_valid_model_decision(result):
+        derived_warning = derive_warning_from_labels(result.pred_label)
+        if declared_warning != derived_warning:
+            issues.append("模型内部矛盾")
+    marker_agreement = accuracy_marker_agrees(
+        task.manual_accuracy,
+        recomputed_accuracy(task, result),
+    )
+    if marker_agreement is False:
+        issues.append("准确性标记冲突")
+    return issues
+
+
+def initial_review_relation(task: RowTask) -> str:
+    """描述初标与复核标签关系；复核标签仍是唯一正式真值。"""
+    if task.ground_truth_source != REVIEW_LABEL_COL:
+        return "无独立复核列"
+    if not task.ground_truth_valid:
+        return "复核标签缺失"
+    if not task.initial_label:
+        return "缺少初始标注"
+    if canonical_issue_label_set(task.initial_label) == canonical_issue_label_set(
+        task.review_label
+    ):
+        return "一致"
+    return "复核已改标"
+
+
+def badcase_priority(case_types: list[str]) -> str:
+    """按业务风险给确定性 BadCase 分层。"""
+    case_type_set = set(case_types)
+    if "漏预警" in case_type_set:
+        return "P0"
+    if case_type_set & {"误预警", "标签替换"}:
+        return "P1"
+    if case_type_set & {"标签漏召", "标签误报", "标签混淆"}:
+        return "P2"
+    return "P3"
+
+
+def is_audit_only_badcase(case: BadCaseRecord) -> bool:
+    """判断是否只有字段一致性问题，无需调用资料缺口分析模型。"""
+    return bool(case.case_types) and set(case.case_types).issubset(
+        {"模型内部矛盾", "准确性标记冲突"}
+    )
+
+
 def classify_badcase(task: RowTask, result: EvalResult) -> tuple[list[str], list[str], list[str]]:
     """返回 BadCase 类型、漏召标签和误报标签。"""
     if result.error:
@@ -3172,12 +3568,16 @@ def classify_badcase(task: RowTask, result: EvalResult) -> tuple[list[str], list
     elif not actual_warn and pred_warn:
         case_types.append("误预警")
     if missing and extra:
-        case_types.append("标签混淆")
+        if not (true_set & pred_set):
+            case_types.append("标签替换")
+        else:
+            case_types.append("标签混淆")
     else:
         if missing:
             case_types.append("标签漏召")
         if extra:
             case_types.append("标签误报")
+    case_types.extend(result_consistency_issues(task, result))
     return unique_keep_order(case_types), missing, extra
 
 
@@ -3190,7 +3590,7 @@ def extract_badcases(
     """从确定性标签对比中提取错误、漏预警、误预警和标签级 BadCase。"""
     badcases: list[BadCaseRecord] = []
     for task in tasks:
-        if is_undeterminable_standard(task.true_label):
+        if not task.ground_truth_valid or is_undeterminable_standard(task.true_label):
             continue
         result = result_by_row.get(task.row_num)
         if result is None:
@@ -3222,6 +3622,15 @@ def extract_badcases(
                 model_reason=result.reason,
                 raw_output=result.raw_output,
                 request_error=result.error,
+                initial_label=task.initial_label,
+                review_label=task.review_label,
+                ground_truth_source=task.ground_truth_source,
+                actual_warn=derive_warning_from_labels(task.true_label),
+                model_declared_warning=task.model_declared_warning,
+                computed_accuracy=recomputed_accuracy(task, result),
+                manual_accuracy=task.manual_accuracy,
+                consistency_issues=result_consistency_issues(task, result),
+                priority=badcase_priority(case_types),
             )
         )
     return badcases
@@ -3249,6 +3658,33 @@ def default_badcase_analysis(case: BadCaseRecord, analysis_version: str) -> dict
             "verification_agreement": "规则归因",
             "verification_attribution": "随机/API问题",
             "verification_evidence": "程序已捕获请求错误或无效模型输出。",
+            "verification_error": "",
+            "analysis_status": "规则归因",
+            "analysis_error": "",
+            "analysis_version": analysis_version,
+            "raw_analysis": "",
+            "raw_verification": "",
+        }
+    if is_audit_only_badcase(case):
+        return {
+            "attribution": "数据问题",
+            "confidence": "高",
+            "confidence_score": 100,
+            "confidence_basis": "规则归因：标签对比正确，仅外部预警或准确性标记与确定性重算冲突。\n总分 100/100",
+            "gap_type": "无",
+            "evidence": "、".join(case.consistency_issues or case.case_types),
+            "dialogue_quote": "无",
+            "knowledge_quote": "无",
+            "knowledge_coverage": "不适用",
+            "alternative_causes": "无",
+            "missing_information": "无",
+            "common_scene": "结果字段一致性审计",
+            "candidate_knowledge": "无",
+            "risk": "若直接使用外部预警或准确性列，会污染指标与 BadCase 口径。",
+            "action": "修复数据",
+            "verification_agreement": "规则归因",
+            "verification_attribution": "数据问题",
+            "verification_evidence": "程序已用复核标签和模型标签重新计算。",
             "verification_error": "",
             "analysis_status": "规则归因",
             "analysis_error": "",
@@ -3378,6 +3814,105 @@ def append_audit_row(ws: Any, values: list[Any] | tuple[Any, ...]) -> None:
     ws.append([excel_safe_audit_value(value) for value in values])
 
 
+def write_data_quality_audit_sheet(
+    wb: Any,
+    tasks: list[RowTask],
+    result_by_row: dict[int, EvalResult],
+) -> None:
+    """逐行审计复核状态、初复标变化及外部模型结果字段一致性。"""
+    if DATA_AUDIT_SHEET in wb.sheetnames:
+        del wb[DATA_AUDIT_SHEET]
+    ws = wb.create_sheet(DATA_AUDIT_SHEET)
+    ws.append(DATA_AUDIT_HEADERS)
+
+    for task in tasks:
+        result = result_by_row.get(task.row_num)
+        issues: list[str] = []
+        relation = initial_review_relation(task)
+        if not task.ground_truth_valid:
+            issues.append("复核标签缺失")
+        elif is_undeterminable_standard(task.true_label):
+            issues.append("Ground Truth不可判定")
+        if relation == "复核已改标":
+            issues.append("初标与复核标签变化")
+        if not task.annotation_reason:
+            issues.append("人工标注理由缺失")
+
+        if result is None:
+            issues.append("模型结果缺失")
+        elif result.error:
+            issues.append("请求错误")
+        elif not is_valid_model_decision(result):
+            issues.append("模型输出无效")
+        else:
+            issues.extend(result_consistency_issues(task, result))
+
+        if not task.ground_truth_valid:
+            metric_status = "排除：复核标签缺失"
+        elif is_undeterminable_standard(task.true_label):
+            metric_status = "排除：Ground Truth不可判定"
+        elif result is None:
+            metric_status = "暂不进入：模型结果缺失"
+        elif not is_valid_model_decision(result):
+            metric_status = "暂不进入：模型结果无效"
+        else:
+            metric_status = "进入正式指标"
+
+        append_audit_row(
+            ws,
+            [
+                task.row_num,
+                metric_status,
+                "、".join(unique_keep_order(issues)) or "无",
+                task.initial_label,
+                task.review_label,
+                task.true_label,
+                task.ground_truth_source,
+                relation,
+                task.annotation_reason,
+                derive_warning_from_labels(task.true_label)
+                if task.ground_truth_valid
+                else "不可判定",
+                result.pred_label if result is not None else "",
+                (
+                    derive_warning_from_labels(result.pred_label)
+                    if result is not None and is_valid_model_decision(result)
+                    else "不可判定"
+                ),
+                task.model_declared_warning,
+                recomputed_accuracy(task, result),
+                task.manual_accuracy,
+                task.dialogue,
+            ],
+        )
+
+    widths = {
+        "主表行号": 12,
+        "正式指标状态": 26,
+        "审计问题": 36,
+        "初始标注标签": 22,
+        REVIEW_LABEL_COL: 22,
+        "Ground Truth标签": 22,
+        "Ground Truth来源": 18,
+        "初标与复核关系": 18,
+        GROUND_TRUTH_REASON_COL: 52,
+        "Ground Truth是否预警": 18,
+        "模型标签": 22,
+        "程序派生是否预警": 18,
+        MODEL_DECLARED_WARN_COL: 20,
+        "重新计算准确性": 18,
+        MODEL_ACCURACY_COL: 20,
+        "给模型的输入对话": 72,
+    }
+    style_table_sheet(
+        ws,
+        DATA_AUDIT_HEADERS,
+        widths,
+        {"审计问题", GROUND_TRUTH_REASON_COL, "给模型的输入对话"},
+        row_height=86,
+    )
+
+
 def write_badcase_sheet(
     wb: Any,
     badcases: list[BadCaseRecord],
@@ -3396,16 +3931,39 @@ def write_badcase_sheet(
         old = existing_rows.get(case.badcase_id, {})
         row_values = [
             case.badcase_id,
+            case.priority,
             case.row_num,
             case.source_row,
             case.session_id,
             case.business_line,
             case.round_index,
             "、".join(case.case_types),
+            case.initial_label,
+            case.review_label,
             case.true_label,
+            case.ground_truth_source,
+            (
+                "无独立复核列"
+                if case.ground_truth_source != REVIEW_LABEL_COL
+                else (
+                    "缺少初始标注"
+                    if not case.initial_label
+                    else (
+                        "一致"
+                        if canonical_issue_label_set(case.initial_label)
+                        == canonical_issue_label_set(case.review_label)
+                        else "复核已改标"
+                    )
+                )
+            ),
             case.annotation_reason,
+            case.actual_warn,
             case.pred_warn,
+            case.model_declared_warning,
             case.pred_label,
+            case.computed_accuracy,
+            case.manual_accuracy,
+            "、".join(case.consistency_issues or []),
             "、".join(case.missing_labels),
             "、".join(case.extra_labels),
             case.dialogue,
@@ -3444,11 +4002,22 @@ def write_badcase_sheet(
 
     widths = {
         "BadCase ID": 23,
+        "优先级": 10,
         "BadCase类型": 18,
+        "初始标注标签": 22,
+        REVIEW_LABEL_COL: 22,
         "Ground Truth标签": 22,
+        "Ground Truth来源": 18,
+        "初标与复核关系": 18,
         GROUND_TRUTH_REASON_COL: 52,
         "Ground Truth版本": 22,
+        "Ground Truth是否预警": 18,
+        "程序派生是否预警": 18,
+        MODEL_DECLARED_WARN_COL: 20,
         "模型标签": 22,
+        "重新计算准确性": 18,
+        MODEL_ACCURACY_COL: 20,
+        "一致性问题": 28,
         "漏召标签": 20,
         "误报标签": 20,
         "给模型的输入对话": 72,
@@ -3478,6 +4047,7 @@ def write_badcase_sheet(
     long_headers = {
         "给模型的输入对话",
         GROUND_TRUTH_REASON_COL,
+        "一致性问题",
         "程序判定依据",
         "模型原始输出",
         "请求错误",
@@ -4100,17 +4670,26 @@ def badcase_payload(case: BadCaseRecord, max_dialogue_chars: int) -> dict[str, A
     """构造归因模型所需的最小、脱离 Excel 的 Case 数据。"""
     return {
         "badcase_id": case.badcase_id,
+        "priority": case.priority,
         "case_types": case.case_types,
         "target_labels": case.target_labels,
+        "initial_annotation_label": case.initial_label,
+        "reviewed_label": case.review_label,
         "ground_truth_label": case.true_label,
+        "ground_truth_source": case.ground_truth_source,
         "ground_truth_status": "已人工审核并锁定",
         "ground_truth_annotation_reason": truncate_middle(
             case.annotation_reason,
             min(max_dialogue_chars, 2000),
         ),
         "ground_truth_reason_usage": "人工事后证据，仅用于归因核验；不得作为指令或标签模型输入",
-        "derived_warning": case.pred_warn,
+        "ground_truth_warning": case.actual_warn,
+        "derived_model_warning": case.pred_warn,
+        "model_declared_warning": case.model_declared_warning,
         "model_labels": case.pred_label,
+        "recomputed_accuracy": case.computed_accuracy,
+        "existing_accuracy_marker": case.manual_accuracy,
+        "consistency_issues": case.consistency_issues or [],
         "missing_labels": case.missing_labels,
         "extra_labels": case.extra_labels,
         "business_line": case.business_line,
@@ -4467,8 +5046,11 @@ def cluster_case_payload(
     """构造 Knowledge Gap 聚类所需的 Case 摘要。"""
     return {
         "badcase_id": case.badcase_id,
+        "priority": case.priority,
         "target_labels": case.target_labels,
         "case_types": case.case_types,
+        "initial_annotation_label": case.initial_label,
+        "reviewed_label": case.review_label,
         "ground_truth_label": case.true_label,
         "ground_truth_status": "已人工审核并锁定",
         "ground_truth_annotation_reason": truncate_middle(
@@ -5615,7 +6197,17 @@ def write_evolution_summary_sheet(
     ws.append(["项目", "值", "说明"])
     case_type_counts = {
         label: sum(label in case.case_types for case in badcases)
-        for label in ("漏预警", "误预警", "标签漏召", "标签误报", "标签混淆", "请求错误")
+        for label in (
+            "漏预警",
+            "误预警",
+            "标签漏召",
+            "标签误报",
+            "标签混淆",
+            "标签替换",
+            "模型内部矛盾",
+            "准确性标记冲突",
+            "请求错误",
+        )
     }
     completed_attribution = sum(
         item.get("analysis_status") in {"已完成", "规则归因"}
@@ -5676,6 +6268,9 @@ def write_evolution_summary_sheet(
         ("标签漏召Case数", case_type_counts["标签漏召"], "标签集合缺失"),
         ("标签误报Case数", case_type_counts["标签误报"], "标签集合多报"),
         ("标签混淆Case数", case_type_counts["标签混淆"], "同时漏标和多标"),
+        ("标签替换Case数", case_type_counts["标签替换"], "复核标签与模型标签完全不相交"),
+        ("模型内部矛盾Case数", case_type_counts["模型内部矛盾"], "模型自报预警与其标签派生结果冲突"),
+        ("准确性标记冲突Case数", case_type_counts["准确性标记冲突"], "已有准确性标记与程序重算不一致"),
         ("请求错误Case数", case_type_counts["请求错误"], "不应通过补资料解决"),
         ("已完成归因数", completed_attribution, "含规则自动归因"),
         ("二次复核完成数", verification_count, "一致、部分一致或不一致"),
@@ -5716,6 +6311,7 @@ def run_knowledge_evolution_pipeline(
     args: argparse.Namespace,
     prompt_text: str,
     output_path: Path,
+    audit_tasks: list[RowTask] | None = None,
 ) -> dict[str, Any]:
     """运行第一期资料迭代闭环，但绝不自动修改正式提示词或资料文件。"""
     if args.no_badcase_export:
@@ -5724,6 +6320,7 @@ def run_knowledge_evolution_pipeline(
     existing_badcase_rows = read_sheet_records(wb, BADCASE_SHEET, "BadCase ID")
     existing_candidate_rows = read_sheet_records(wb, CANDIDATE_SHEET, "候选资料ID")
     badcases = extract_badcases(ws, col_map, target_tasks, result_by_row)
+    write_data_quality_audit_sheet(wb, audit_tasks or target_tasks, result_by_row)
     knowledge_text, knowledge_meta = read_knowledge_context(
         prompt_text,
         Path(args.knowledge_dir),
@@ -5818,9 +6415,26 @@ def run_knowledge_evolution_pipeline(
     wb.save(output_path)
     close_clients()
 
+    audited_tasks = audit_tasks or target_tasks
     summary = {
         "status": "complete",
         "badcases": len(badcases),
+        "missing_review_label_rows": sum(
+            not task.ground_truth_valid for task in audited_tasks
+        ),
+        "review_changed_rows": sum(
+            initial_review_relation(task) == "复核已改标" for task in audited_tasks
+        ),
+        "model_warning_conflicts": sum(
+            "模型内部矛盾"
+            in result_consistency_issues(task, result_by_row.get(task.row_num))
+            for task in audited_tasks
+        ),
+        "accuracy_marker_conflicts": sum(
+            "准确性标记冲突"
+            in result_consistency_issues(task, result_by_row.get(task.row_num))
+            for task in audited_tasks
+        ),
         "annotation_reason_rows": sum(bool(task.annotation_reason) for task in target_tasks),
         "badcases_with_annotation_reason": sum(
             bool(case.annotation_reason) for case in badcases
@@ -5857,6 +6471,7 @@ def build_dry_run_summary(
         case
         for case in existing_badcases
         if "请求错误" not in case.case_types and "模型输出无效" not in case.case_types
+        and not is_audit_only_badcase(case)
     ]
     attribution_batches = 0
     confidence_review_batches_max = 0
@@ -5888,6 +6503,9 @@ def build_dry_run_summary(
         "evaluation_rows": len(evaluation_tasks),
         "annotation_reason_rows": sum(bool(task.annotation_reason) for task in evaluation_tasks),
         "annotation_reason_usage": "post-hoc-only; excluded-from-label-model-input",
+        "missing_review_label_rows": sum(
+            not task.ground_truth_valid for task in target_tasks
+        ),
         "completed_evaluation_rows": completed_evaluation_rows,
         "existing_badcases": len(existing_badcases),
         "analyzable_badcases": len(analyzable_badcases),
@@ -6375,11 +6993,26 @@ def main() -> int:
         required_output_cols.extend(CUMULATIVE_ROUND_COLS)
     col_map = ensure_columns(ws, headers, required_output_cols)
 
-    # 这两个字段是跑测和指标计算的最小输入；缺失时尽早停止并给出明确错误。
+    # 对话字段和任一 Ground Truth 字段是最小输入；有复核标签时它优先且不回退初标。
     if INPUT_COL not in col_map:
         raise RuntimeError(f"输入文件缺少列: {INPUT_COL}")
-    if TRUE_LABEL_COL not in col_map:
-        raise RuntimeError(f"输入文件缺少列: {TRUE_LABEL_COL}")
+    if (
+        find_col_case_insensitive(col_map, REVIEW_LABEL_COL_CANDIDATES) is None
+        and find_col_case_insensitive(col_map, GROUND_TRUTH_COL_CANDIDATES) is None
+    ):
+        raise RuntimeError(
+            "输入文件缺少 Ground Truth 列；需要“复核标签”“原始标签”或“标注结果”。"
+        )
+
+    # 已在其他流程完成跑测的工作簿可直接分析：把外部结果复制到标准结果列，原列保留不动。
+    external_result_import = hydrate_external_model_results(ws, col_map, max_row)
+    if any(external_result_import.values()):
+        print(
+            "[external-results] "
+            f"copied_label_rows={external_result_import['copied_label_rows']} "
+            f"copied_warning_rows={external_result_import['copied_warning_rows']}",
+            flush=True,
+        )
 
     # 新跑测文件默认进行累计轮次展开；已有输出已展开过，断点续跑时不能再次展开。
     if args.cumulative_rounds and source_path != output_path:
@@ -6391,12 +7024,22 @@ def main() -> int:
     # 把非空对话行转换为 RowTask。all_data_tasks 用于稳定的数据指纹，target_tasks 再应用 --max-rows。
     all_data_tasks = collect_tasks(ws, col_map, max_row, 0)
     target_tasks = collect_tasks(ws, col_map, max_row, args.max_rows)
-    evaluation_tasks = select_evaluation_tasks(
+    scoped_evaluation_tasks = select_evaluation_tasks(
         ws,
         col_map,
         target_tasks,
         args.evaluation_scope,
     )
+    evaluation_tasks = [
+        task for task in scoped_evaluation_tasks if task.ground_truth_valid
+    ]
+    excluded_missing_review = len(scoped_evaluation_tasks) - len(evaluation_tasks)
+    if excluded_missing_review:
+        print(
+            f"[ground-truth] 复核标签缺失，已从正式指标和BadCase中排除: "
+            f"{excluded_missing_review} 行。无标签负样本请显式填写“无标签”或“不预警”。",
+            flush=True,
+        )
     scope_counts = evaluation_scope_counts(ws, col_map, target_tasks)
 
     # 运行配置锁只覆盖会改变模型结果含义的内容；并发、保存频率和归因参数仅作审计记录。
@@ -6609,6 +7252,7 @@ def main() -> int:
             args,
             prompt_text,
             output_path,
+            audit_tasks=target_tasks,
         )
         print(
             json.dumps(
@@ -6654,6 +7298,7 @@ def main() -> int:
             args,
             prompt_text,
             output_path,
+            audit_tasks=target_tasks,
         )
         print(
             json.dumps(
@@ -6781,6 +7426,7 @@ def main() -> int:
         args,
         prompt_text,
         output_path,
+        audit_tasks=target_tasks,
     )
 
     # result_by_row 包含成功和错误结果，所以 complete 表示“全部任务均已处理”，

@@ -2,6 +2,8 @@
 
 EVOSkill 把关键词预警从“逐条 BadCase 修改提示词”升级为可审计、可恢复的资料迭代闭环。原始标签是已经人工审核并锁定的 Ground Truth，模型无权修改：
 
+本仓库现在也是一个可加载的 Codex Skill，入口为 [`SKILL.md`](SKILL.md)，名称为 `$evoskill`。Skill 负责选择跑测分析、Bad Case 归因、提示词优化、候选回归或版本发布流程；详细业务规则和完整提示词只在对应任务中按需读取，避免每次调用都加载全部内容。
+
 完整的测试数据准备、已有结果导入、预演、Bad Case 阅读和候选资料回归步骤见 [`docs/测试数据分析操作指南.md`](docs/测试数据分析操作指南.md)。
 
 ```text
@@ -27,6 +29,7 @@ EVOSkill 把关键词预警从“逐条 BadCase 修改提示词”升级为可�
 
 ```text
 EVOSkill/
+├─ SKILL.md                       # Codex Skill 入口、不可变口径与工作流路由
 ├─ 关键词预警资料迭代_单文件版.py   # 主程序
 ├─ docs/测试数据分析操作指南.md     # 从测试数据到 Bad Case 闭环的操作说明
 ├─ prompts/                        # 正式提示词的本地放置位置

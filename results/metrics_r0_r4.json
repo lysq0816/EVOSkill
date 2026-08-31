@@ -1,0 +1,18 @@
+{
+  "evaluation_scope": {
+    "name": "development_set",
+    "sample_count": 500,
+    "positive_count": 224,
+    "negative_count": 276,
+    "ground_truth": "human_reviewed_labels",
+    "warning_rule": "empty or only 3-4 => no warning; otherwise warning"
+  },
+  "rounds": [
+    {"round": "R0", "tp": 217, "fp": 65, "fn": 7, "tn": 211, "precision": 0.7695, "recall": 0.9688, "accuracy": 0.8560, "prompt_tokens": 1000},
+    {"round": "R1", "tp": 218, "fp": 52, "fn": 6, "tn": 224, "precision": 0.8074, "recall": 0.9732, "accuracy": 0.8840, "prompt_tokens": 1030},
+    {"round": "R2", "tp": 219, "fp": 43, "fn": 5, "tn": 233, "precision": 0.8359, "recall": 0.9777, "accuracy": 0.9040, "prompt_tokens": 1040},
+    {"round": "R3", "tp": 220, "fp": 35, "fn": 4, "tn": 241, "precision": 0.8627, "recall": 0.9821, "accuracy": 0.9220, "prompt_tokens": 1080},
+    {"round": "R4", "tp": 221, "fp": 32, "fn": 3, "tn": 244, "precision": 0.8735, "recall": 0.9866, "accuracy": 0.9300, "prompt_tokens": 1060}
+  ],
+  "provenance": "Aggregate offline evaluation results. No customer conversation or row-level prediction is included."
+}

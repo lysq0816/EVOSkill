@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 node_modules/
+.codex_tmp/
 .venv/
 venv/
 
@@ -24,6 +25,10 @@ outputs/
 *.log
 *.inspect.ndjson
 tests/tmp/
+
+# Sanitized interview artifacts intentionally published
+!examples/EVOSkill_脱敏演示数据.xlsx
+!results/EVOSkill_实验结果摘要.xlsx
 
 # Private/local knowledge and prompts
 knowledge/private/

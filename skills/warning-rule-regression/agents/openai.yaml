@@ -1,0 +1,4 @@
+interface:
+  display_name: "Warning Rule Regression"
+  short_description: "Regress rules and compile candidate Prompts"
+  default_prompt: "Use $warning-rule-regression to validate adjudications, compile active or pending rules, and build a governed candidate Prompt."

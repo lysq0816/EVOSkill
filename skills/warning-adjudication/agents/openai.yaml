@@ -1,0 +1,4 @@
+interface:
+  display_name: "Warning Adjudication"
+  short_description: "Structure and reuse human rule decisions"
+  default_prompt: "Use $warning-adjudication to turn these candidates into complete human-owned rule decisions and reuse exact successful Case adjudications."

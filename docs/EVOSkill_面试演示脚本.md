@@ -41,7 +41,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_demo.ps1
 
 打开候选回归工作表或报告截图：
 
-“候选不会自动进正式 Prompt。它先修复目标 Case，再验证 Hard Negative，并通过 S0 与 Sprev 双锚回归。S0 保护最初正确能力，Sprev 保护当前最佳能力。任何退化都会拒绝并回滚。”
+“候选不会直接进正式 Prompt。它先修复目标 Case，再验证 Hard Negative，并通过 S0 与 Sprev 双锚回归。内部内容摘要保证回归对应的是同一版裁决；只有零退化的完整裁决才进入 active rules，再由编译器合并进新的候选 Prompt，而不是覆盖基线。”
+
+“通过的正向和 Hard Negative Case 同时写入裁决复用索引。同一 Case 再出现时直接关联原规则，不让业务专家重复裁决；但它仍是每一版的回归锚点。新 Case 只因语义相似不会被自动放行。”
 
 ### 1:55～2:25：结果
 
@@ -51,7 +53,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_demo.ps1
 
 ### 2:25～2:50：工程性
 
-“程序支持并发、限流重试、周期保存、断点续跑和运行配置校验。每轮 Prompt、输入摘要、逐 Case 预测、人工裁决和晋级理由都可追溯。”
+“程序支持并发、限流重试、周期保存、断点续跑和运行配置校验。每轮 Prompt、输入摘要、逐 Case 预测、人工裁决、规则内容摘要、正负测试锚点和晋级理由都可追溯。”
 
 ### 2:50～3:00：收束
 

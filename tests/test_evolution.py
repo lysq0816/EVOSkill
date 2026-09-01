@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -68,6 +69,90 @@ class EvolutionPipelineTests(unittest.TestCase):
             5: evo.EvalResult(5, evo.NOT_WARN, "【3-4】", "轻度负面", 0.1, "{}"),
             6: evo.EvalResult(6, "", "", "请求失败", 0.1, "", error="timeout"),
         }
+
+    def install_rule_fixture(
+        self,
+        *,
+        complete: bool = True,
+        regression_passed: bool = True,
+    ) -> None:
+        """安装一组最小人工裁决、BadCase 锚点和候选回归结果。"""
+        for sheet_name in (
+            evo.CANDIDATE_SHEET,
+            evo.BADCASE_SHEET,
+            evo.REGRESSION_SUMMARY_SHEET,
+        ):
+            if sheet_name in self.workbook.sheetnames:
+                del self.workbook[sheet_name]
+
+        badcase_ws = self.workbook.create_sheet(evo.BADCASE_SHEET)
+        badcase_ws.append(["BadCase ID", "session_id/keyid"])
+        for case_id, session_id in (
+            ("BC-1", "session-1"),
+            ("BC-2", "session-2"),
+            ("BC-3", "session-3"),
+            ("HN-1", "session-hn"),
+        ):
+            badcase_ws.append([case_id, session_id])
+
+        candidate = {
+            "候选资料ID": "CK-test",
+            "Knowledge Gap ID": "KG-test",
+            "目标标签": "B1",
+            "资料类型": "标签边界",
+            "建议新增内容": "同时满足公开传播意图和明确传播对象时命中 B1。",
+            "正向证据": "明确表示公开传播并给出对象或渠道",
+            "排除条件/Hard Negative": "只有不满或投诉、没有传播意图",
+            "最小上下文证据链": "传播意图 + 传播对象",
+            "支持Case数": 3,
+            "支持Case ID": "BC-1、BC-2、BC-3",
+            "治理状态": "待人工审核",
+            "是否采纳": "是",
+            "审核人": "reviewer-a",
+            "审核备注": "边界与 A4 无冲突",
+            "资料版本": "R5",
+            "规则层级": "提示词规则",
+            "适用范围": "全局",
+            "人工必要条件": "出现明确的公开传播意图，且能定位传播对象或渠道",
+            "人工排除条件": "仅投诉、仅表达不满或只说升级客服",
+            "必须保护能力": "普通投诉不得误命中 B1",
+            "Hard Negative Case ID": "HN-1",
+            "裁决版本": "ADJ-2026-09-01",
+        }
+        if not complete:
+            candidate["人工排除条件"] = ""
+            candidate["必须保护能力"] = ""
+            candidate["Hard Negative Case ID"] = ""
+        candidate_ws = self.workbook.create_sheet(evo.CANDIDATE_SHEET)
+        candidate_ws.append(evo.CANDIDATE_HEADERS)
+        candidate_ws.append(
+            [candidate.get(header, "") for header in evo.CANDIDATE_HEADERS]
+        )
+        adjudication_sha256 = evo.candidate_adjudication_sha256([candidate])
+
+        regression_ws = self.workbook.create_sheet(evo.REGRESSION_SUMMARY_SHEET)
+        regression_ws.append(
+            ["类别", "指标/标签", "基线", "候选", "变化", "门槛结果", "说明"]
+        )
+        regression_ws.append(["审计", "回归版本", "CR-test", "", "", "", ""])
+        regression_ws.append(["审计", "候选资料ID", "CK-test", "", "", "", ""])
+        regression_ws.append(
+            ["审计", "裁决内容SHA256", adjudication_sha256, "", "", "", ""]
+        )
+        regression_ws.append(
+            ["逐Case", "退化Case数", 0, 0 if regression_passed else 1, "", "", ""]
+        )
+        regression_ws.append(
+            [
+                "最终结论",
+                "采纳建议",
+                "",
+                "建议采纳" if regression_passed else "不建议采纳",
+                "",
+                "",
+                "",
+            ]
+        )
 
     def test_model_output_contains_labels_only_and_program_derives_warning(self) -> None:
         user_message = evo.build_user_message("用户：测试对话")
@@ -539,6 +624,358 @@ class EvolutionPipelineTests(unittest.TestCase):
         }
         self.assertEqual("资料缺口", rebuilt.cell(2, rebuilt_headers["人工归因"]).value)
         self.assertEqual("已由人工确认", rebuilt.cell(2, rebuilt_headers["人工备注"]).value)
+
+    def test_structured_candidate_fields_survive_sheet_rebuild(self) -> None:
+        cluster = evo.GapCluster(
+            cluster_id="KG-structured",
+            target_labels=["B1"],
+            gap_type="标签边界",
+            title="公开传播意图",
+            description="补足传播对象边界",
+            support_case_ids=["BC-1", "BC-2", "BC-3"],
+            common_pattern="表达对外公开意图",
+            suggested_rule="明确存在对外公开传播意图时再命中 B1。",
+            positive_evidence="传播意图和对象",
+            negative_boundary="普通投诉",
+            minimum_context_chain="意图 + 对象",
+            risk="与普通投诉混淆",
+            conflict_labels=[],
+            recommended_action="补边界",
+            governance_status="待人工审核",
+        )
+        evo.write_candidate_sheet(
+            self.workbook,
+            [cluster],
+            3,
+            "test-model",
+            "2026-09-01",
+            {},
+        )
+        ws = self.workbook[evo.CANDIDATE_SHEET]
+        headers = {
+            ws.cell(1, col).value: col for col in range(1, ws.max_column + 1)
+        }
+        manual_values = {
+            "是否采纳": "是",
+            "审核人": "reviewer-a",
+            "规则层级": "确定性代码",
+            "适用范围": "酒店",
+            "人工必要条件": "存在传播意图",
+            "人工排除条件": "普通投诉",
+            "必须保护能力": "普通投诉不命中",
+            "Hard Negative Case ID": "HN-1",
+            "裁决版本": "ADJ-1",
+        }
+        for header, value in manual_values.items():
+            ws.cell(2, headers[header], value)
+        existing = evo.read_sheet_records(
+            self.workbook,
+            evo.CANDIDATE_SHEET,
+            "候选资料ID",
+        )
+        evo.write_candidate_sheet(
+            self.workbook,
+            [cluster],
+            3,
+            "test-model",
+            "2026-09-02",
+            existing,
+        )
+        rebuilt = self.workbook[evo.CANDIDATE_SHEET]
+        rebuilt_headers = {
+            rebuilt.cell(1, col).value: col
+            for col in range(1, rebuilt.max_column + 1)
+        }
+        for header, value in manual_values.items():
+            self.assertEqual(value, rebuilt.cell(2, rebuilt_headers[header]).value)
+
+    def test_old_candidate_sheet_is_migrated_without_losing_review(self) -> None:
+        legacy_headers = evo.CANDIDATE_HEADERS[:20]
+        ws = self.workbook.create_sheet(evo.CANDIDATE_SHEET)
+        ws.append(legacy_headers)
+        record = {
+            "候选资料ID": "CK-legacy",
+            "目标标签": "B1",
+            "建议新增内容": "旧候选规则",
+            "支持Case ID": "BC-1",
+            "是否采纳": "是",
+            "审核人": "legacy-reviewer",
+            "审核备注": "保留这条审核信息",
+            "资料版本": "R4",
+        }
+        ws.append([record.get(header, "") for header in legacy_headers])
+        added = evo.ensure_candidate_governance_columns(self.workbook)
+        self.assertEqual(10, added)
+        migrated = evo.read_sheet_records(
+            self.workbook,
+            evo.CANDIDATE_SHEET,
+            "候选资料ID",
+        )["CK-legacy"]
+        self.assertEqual("legacy-reviewer", migrated["审核人"])
+        self.assertEqual("保留这条审核信息", migrated["审核备注"])
+        self.assertEqual("提示词规则", migrated["规则层级"])
+        self.assertEqual("全局", migrated["适用范围"])
+
+    def test_complete_adjudication_compiles_to_promotable_rule_and_tests(self) -> None:
+        self.install_rule_fixture()
+        rules, summary = evo.compile_approved_rules(self.workbook, min_support=3)
+        self.assertEqual(1, len(rules))
+        self.assertEqual("可晋级", rules[0].automation_status)
+        self.assertEqual(1, summary["promotable_rules"])
+        self.assertEqual(0, summary["blocked_rules"])
+        self.assertEqual(5, summary["generated_test_constraints"])
+        self.assertEqual(4, summary["reusable_adjudicated_cases"])
+        self.assertIn(evo.RULE_REGISTRY_SHEET, self.workbook.sheetnames)
+        self.assertIn(evo.RULE_TEST_SHEET, self.workbook.sheetnames)
+        self.assertIn(evo.ADJUDICATION_MEMORY_SHEET, self.workbook.sheetnames)
+
+        with TemporaryDirectory() as temp_dir:
+            exported = evo.export_structured_rules(rules, Path(temp_dir))
+            active = json.loads(Path(exported["active_rules"]).read_text("utf-8"))
+            pending = json.loads(Path(exported["pending_rules"]).read_text("utf-8"))
+            memory = json.loads(
+                Path(exported["adjudication_memory"]).read_text("utf-8")
+            )
+        self.assertEqual(1, len(active))
+        self.assertEqual([], pending)
+        self.assertEqual(4, len(memory))
+        self.assertEqual(
+            {"正向锚点", "Hard Negative"},
+            {record["coverage_type"] for record in memory},
+        )
+        self.assertEqual("RULE-", active[0]["rule_id"][:5])
+        self.assertNotIn("dialogue", json.dumps(active, ensure_ascii=False).lower())
+
+    def test_successful_cases_reuse_adjudication_without_repeat_review(self) -> None:
+        self.install_rule_fixture()
+        rules, _ = evo.compile_approved_rules(self.workbook, min_support=3)
+        cluster = evo.GapCluster(
+            cluster_id="KG-reclustered",
+            target_labels=["B1"],
+            gap_type="标签边界",
+            title="重新聚类但 Case 相同",
+            description="同一批 Case 被重新聚类",
+            support_case_ids=["BC-1", "BC-2", "BC-3"],
+            common_pattern="公开传播意图",
+            suggested_rule="仍然是同一条边界",
+            positive_evidence="公开传播",
+            negative_boundary="普通投诉",
+            minimum_context_chain="意图 + 对象",
+            risk="普通投诉误判",
+            conflict_labels=[],
+            recommended_action="复用",
+            governance_status="待人工审核",
+        )
+        evo.write_candidate_sheet(
+            self.workbook,
+            [cluster],
+            3,
+            "test-model",
+            "2026-09-02",
+            {},
+        )
+        ws = self.workbook[evo.CANDIDATE_SHEET]
+        headers = {
+            ws.cell(1, col).value: col for col in range(1, ws.max_column + 1)
+        }
+        self.assertEqual("复用", ws.cell(2, headers["是否采纳"]).value)
+        self.assertEqual(
+            "已复用成功裁决", ws.cell(2, headers["裁决复用状态"]).value
+        )
+        self.assertEqual(rules[0].rule_id, ws.cell(2, headers["覆盖规则ID"]).value)
+        self.assertEqual("", ws.cell(2, headers["需人工裁决Case ID"]).value)
+        self.assertEqual([], evo.accepted_candidate_records(self.workbook))
+
+        carried_rules, carried_summary = evo.compile_approved_rules(
+            self.workbook, min_support=3
+        )
+        self.assertEqual([rules[0].rule_id], [rule.rule_id for rule in carried_rules])
+        self.assertEqual("可晋级", carried_rules[0].automation_status)
+        self.assertEqual(1, carried_summary["reused_existing_rules"])
+        self.assertEqual(4, carried_summary["reusable_adjudicated_cases"])
+
+    def test_new_case_is_not_silently_treated_as_adjudicated(self) -> None:
+        self.install_rule_fixture()
+        evo.compile_approved_rules(self.workbook, min_support=3)
+        cluster = evo.GapCluster(
+            cluster_id="KG-partial",
+            target_labels=["B1"],
+            gap_type="标签边界",
+            title="包含新 Case",
+            description="旧 Case 与新 Case 混合",
+            support_case_ids=["BC-1", "BC-new"],
+            common_pattern="公开传播意图",
+            suggested_rule="候选规则",
+            positive_evidence="公开传播",
+            negative_boundary="普通投诉",
+            minimum_context_chain="意图 + 对象",
+            risk="普通投诉误判",
+            conflict_labels=[],
+            recommended_action="人工确认新 Case",
+            governance_status="待人工审核",
+        )
+        evo.write_candidate_sheet(
+            self.workbook,
+            [cluster],
+            2,
+            "test-model",
+            "2026-09-02",
+            {},
+        )
+        ws = self.workbook[evo.CANDIDATE_SHEET]
+        headers = {
+            ws.cell(1, col).value: col for col in range(1, ws.max_column + 1)
+        }
+        self.assertEqual("待审核", ws.cell(2, headers["是否采纳"]).value)
+        self.assertEqual(
+            "部分Case已裁决", ws.cell(2, headers["裁决复用状态"]).value
+        )
+        self.assertEqual("BC-new", ws.cell(2, headers["需人工裁决Case ID"]).value)
+
+    def test_prompt_compiler_merges_active_rule_and_is_idempotent(self) -> None:
+        self.install_rule_fixture()
+        rules, _ = evo.compile_approved_rules(self.workbook, min_support=3)
+        baseline = "# 测试 Prompt\n\n## B1【外部舆情】\n原有 B1 规则。\n\n## A4【服务问题】\n原有 A4 规则。\n"
+        compiled, manifest = evo.compile_candidate_prompt(
+            baseline,
+            rules,
+            Path("baseline.txt"),
+            Path("candidate-v1.txt"),
+            created_at="2026-09-01 12:34:56",
+        )
+        self.assertEqual(1, compiled.count("[EVOSKILL_RULES:B1:BEGIN]"))
+        self.assertIn(rules[0].rule_id, compiled)
+        self.assertLess(compiled.index("## B1"), compiled.index(rules[0].rule_id))
+        self.assertEqual([rules[0].rule_id], manifest["included_rule_ids"])
+        self.assertEqual("PROMPT-20260901123456", manifest["candidate_prompt_version"])
+
+        recompiled, _ = evo.compile_candidate_prompt(
+            compiled,
+            rules,
+            Path("candidate-v1.txt"),
+            Path("candidate-v2.txt"),
+            created_at="2026-09-01 12:35:56",
+        )
+        self.assertEqual(1, recompiled.count("[EVOSKILL_RULES:B1:BEGIN]"))
+        self.assertEqual(compiled, recompiled)
+
+    def test_prompt_compiler_refuses_to_overwrite_baseline(self) -> None:
+        self.install_rule_fixture()
+        rules, _ = evo.compile_approved_rules(self.workbook, min_support=3)
+        with self.assertRaisesRegex(ValueError, "不能与基线 Prompt 相同"):
+            evo.compile_candidate_prompt(
+                "## B1【外部舆情】\n原规则\n",
+                rules,
+                Path("same.txt"),
+                Path("same.txt"),
+            )
+
+    def test_prompt_compiler_supports_combined_emotion_heading(self) -> None:
+        self.install_rule_fixture()
+        rules, _ = evo.compile_approved_rules(self.workbook, min_support=3)
+        rules[0].target_labels = ["【3-4】"]
+        compiled, _ = evo.compile_candidate_prompt(
+            "## 情绪标签（0-2 / 3-4均为情绪副标签）\n原有情绪规则。\n",
+            rules,
+            Path("baseline.txt"),
+            Path("candidate.txt"),
+        )
+        self.assertIn("[EVOSKILL_RULES:【3-4】:BEGIN]", compiled)
+
+    def test_incomplete_adjudication_is_blocked_even_after_regression(self) -> None:
+        self.install_rule_fixture(complete=False)
+        rules, summary = evo.compile_approved_rules(self.workbook, min_support=3)
+        self.assertEqual("阻断", rules[0].automation_status)
+        self.assertEqual(1, summary["blocked_rules"])
+        self.assertIn("缺少人工排除条件", rules[0].blocking_issues)
+        self.assertIn("缺少必须保护能力", rules[0].blocking_issues)
+        self.assertIn("缺少Hard Negative Case ID", rules[0].blocking_issues)
+
+    def test_complete_adjudication_waits_when_regression_does_not_pass(self) -> None:
+        self.install_rule_fixture(regression_passed=False)
+        rules, summary = evo.compile_approved_rules(self.workbook, min_support=3)
+        self.assertEqual("待回归", rules[0].automation_status)
+        self.assertEqual(1, summary["pending_regression_rules"])
+
+    def test_adjudication_edit_invalidates_previous_regression(self) -> None:
+        self.install_rule_fixture()
+        ws = self.workbook[evo.CANDIDATE_SHEET]
+        headers = {
+            ws.cell(1, col).value: col for col in range(1, ws.max_column + 1)
+        }
+        ws.cell(2, headers["人工必要条件"], "回归后改变了必要条件")
+        rules, summary = evo.compile_approved_rules(self.workbook, min_support=3)
+        self.assertEqual("待回归", rules[0].automation_status)
+        self.assertFalse(summary["candidate_regression_content_matches"])
+
+    def test_compile_rules_cli_needs_no_prompt_or_model_call(self) -> None:
+        self.install_rule_fixture()
+        with TemporaryDirectory() as temp_dir:
+            workbook_path = Path(temp_dir) / "evaluation.xlsx"
+            export_dir = Path(temp_dir) / "rules"
+            self.workbook.save(workbook_path)
+            old_argv = sys.argv
+            sys.argv = [
+                str(MODULE_PATH),
+                "--output",
+                str(workbook_path),
+                "--prompt",
+                str(Path(temp_dir) / "missing-prompt.txt"),
+                "--compile-approved-rules",
+                "--rule-export-dir",
+                str(export_dir),
+            ]
+            stdout = StringIO()
+            try:
+                with redirect_stdout(stdout):
+                    exit_code = evo.main()
+            finally:
+                sys.argv = old_argv
+            self.assertEqual(0, exit_code)
+            self.assertIn('"promotable_rules": 1', stdout.getvalue())
+            saved = load_workbook(workbook_path, read_only=False, data_only=False)
+            self.assertIn(evo.RULE_REGISTRY_SHEET, saved.sheetnames)
+            self.assertTrue((export_dir / "active_rules.json").exists())
+
+    def test_compile_rules_cli_can_write_candidate_prompt_and_manifest(self) -> None:
+        self.install_rule_fixture()
+        with TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            workbook_path = temp_path / "evaluation.xlsx"
+            baseline_path = temp_path / "baseline.txt"
+            candidate_path = temp_path / "candidate.txt"
+            manifest_path = temp_path / "candidate.manifest.json"
+            self.workbook.save(workbook_path)
+            baseline_path.write_text(
+                "# 测试 Prompt\n\n## B1【外部舆情】\n原有规则。\n",
+                encoding="utf-8",
+            )
+            old_argv = sys.argv
+            sys.argv = [
+                str(MODULE_PATH),
+                "--output",
+                str(workbook_path),
+                "--prompt",
+                str(baseline_path),
+                "--compile-approved-rules",
+                "--compiled-prompt-output",
+                str(candidate_path),
+                "--prompt-manifest-output",
+                str(manifest_path),
+            ]
+            try:
+                with redirect_stdout(StringIO()):
+                    exit_code = evo.main()
+            finally:
+                sys.argv = old_argv
+            self.assertEqual(0, exit_code)
+            self.assertTrue(candidate_path.exists())
+            self.assertTrue(manifest_path.exists())
+            self.assertNotIn("EVOSKILL_RULES", baseline_path.read_text("utf-8"))
+            self.assertIn("EVOSKILL_RULES:B1:BEGIN", candidate_path.read_text("utf-8"))
+            manifest = json.loads(manifest_path.read_text("utf-8"))
+            self.assertEqual(1, len(manifest["included_rule_ids"]))
+            self.assertIn("候选Prompt", manifest["release_status"])
 
     def test_audit_text_starting_with_equals_is_not_written_as_formula(self) -> None:
         badcases = evo.extract_badcases(

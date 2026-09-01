@@ -16,6 +16,10 @@
    但绝不自动改写正式提示词或资料文件。
 9. 可选 ``--validate-candidates``：把人工采纳的候选资料临时追加到提示词，独立回归并
    输出“候选回归明细”和“候选回归对比”，仍不修改正式提示词或资料目录。
+10. 可选 ``--compile-approved-rules``：把人工采纳且已完成结构化裁决的候选编译成
+    “规则注册表”“规则回归样例”和“裁决复用索引”；只有回归通过的规则才标记为“可晋级”。
+11. 可选 ``--compiled-prompt-output``：只把“可晋级 + 提示词规则”确定性合并到新的
+    候选 Prompt，并输出版本清单；绝不覆盖作为输入的基线 Prompt。
 
 主要输入
 ========
@@ -35,6 +39,9 @@
 - 候选资料：达到最小支持数、等待人工审核的资料建议。
 - 候选回归明细：逐 Case 的基线/候选结果、修复项和新增错误项。
 - 候选回归对比：总体与单标签指标变化、门槛检查和采纳建议。
+- 规则注册表：人工裁决编译后的稳定规则、内容摘要、阻断原因和晋级状态。
+- 规则回归样例：由支持 Case、Hard Negative 和保护能力生成的可追踪测试约束。
+- 裁决复用索引：记录已通过回归的 Case 与规则关系，避免同一 Case 重复人工裁决。
 - 资料迭代概览：模型、资料摘要、数量和安全边界。
 
 说明
@@ -214,6 +221,9 @@ CANDIDATE_SHEET = "候选资料"
 EVO_SUMMARY_SHEET = "资料迭代概览"
 REGRESSION_SUMMARY_SHEET = "候选回归对比"
 REGRESSION_DETAIL_SHEET = "候选回归明细"
+RULE_REGISTRY_SHEET = "规则注册表"
+RULE_TEST_SHEET = "规则回归样例"
+ADJUDICATION_MEMORY_SHEET = "裁决复用索引"
 RUN_CONFIG_SHEET = "运行配置"
 RUN_CONFIG_SCHEMA_VERSION = "2"
 EVALUATION_PROTOCOL_VERSION = "reviewed-ground-truth-audit-v2"
@@ -225,7 +235,12 @@ GENERATED_ANALYSIS_SHEETS = {
     EVO_SUMMARY_SHEET,
     REGRESSION_SUMMARY_SHEET,
     REGRESSION_DETAIL_SHEET,
+    RULE_REGISTRY_SHEET,
+    RULE_TEST_SHEET,
+    ADJUDICATION_MEMORY_SHEET,
 }
+
+PROMPT_COMPILER_VERSION = "prompt-compiler-v1"
 
 ATTRIBUTION_TYPES = (
     "资料缺口",
@@ -442,6 +457,38 @@ class GapCluster:
     recommended_action: str
     governance_status: str
     raw_output: str = ""
+
+
+@dataclass
+class StructuredRule:
+    """由人工采纳候选编译得到的可审计规则资产。"""
+
+    rule_id: str
+    candidate_id: str
+    knowledge_gap_id: str
+    target_labels: list[str]
+    rule_level: str
+    scope: str
+    required_conditions: str
+    excluded_conditions: str
+    protected_capability: str
+    hard_negative_case_ids: list[str]
+    support_case_ids: list[str]
+    independent_support_keys: list[str]
+    suggested_rule: str
+    positive_evidence: str
+    negative_boundary: str
+    minimum_context_chain: str
+    conflict_labels: list[str]
+    reviewer: str
+    review_note: str
+    adjudication_version: str
+    content_sha256: str
+    prompt_fragment: str
+    regression_version: str
+    regression_decision: str
+    automation_status: str
+    blocking_issues: list[str]
 
 
 # =============================================================================
@@ -1596,6 +1643,44 @@ def parse_args() -> argparse.Namespace:
         default=0.0,
         help="候选回归允许的总体及单标签指标最大下降值，0-1之间，默认0即不允许下降。",
     )
+    parser.add_argument(
+        "--compile-approved-rules",
+        action="store_true",
+        help=(
+            "把已有 --output 中人工采纳且结构化裁决完整的候选编译为规则注册表和回归约束；"
+            "只有最近一次候选回归通过的规则才标记为可晋级，不修改正式 Prompt。"
+        ),
+    )
+    parser.add_argument(
+        "--rule-min-support",
+        type=int,
+        default=3,
+        help="规则自动化所需的最少独立 session_id/keyid 数，默认3。",
+    )
+    parser.add_argument(
+        "--rule-export-dir",
+        default="",
+        help=(
+            "规则 JSON 导出目录；仅与 --compile-approved-rules 一起使用。"
+            "可晋级规则写入 active_rules.json，其余写入 pending_rules.json。"
+        ),
+    )
+    parser.add_argument(
+        "--compiled-prompt-output",
+        default="",
+        help=(
+            "候选 Prompt 输出路径；仅与 --compile-approved-rules 一起使用。"
+            "只合并可晋级的提示词规则，且禁止覆盖 --prompt。"
+        ),
+    )
+    parser.add_argument(
+        "--prompt-manifest-output",
+        default="",
+        help=(
+            "候选 Prompt 版本清单 JSON 路径；需同时指定 --compiled-prompt-output。"
+            "留空时写到候选 Prompt 同目录的 .manifest.json 文件。"
+        ),
+    )
     parser.add_argument("--no-trace-http", action="store_true")
     args = parser.parse_args()
 
@@ -1635,8 +1720,23 @@ def parse_args() -> argparse.Namespace:
         parser.error("--candidate-max-prompt-chars must be >= 1000.")
     if not 0 <= args.candidate_max_metric_drop <= 1:
         parser.error("--candidate-max-metric-drop must be between 0 and 1.")
+    if args.rule_min_support < 1:
+        parser.error("--rule-min-support must be >= 1.")
     if args.validate_candidates and (args.gap_analysis_only or args.analyze_gaps):
         parser.error("--validate-candidates 不能与 --gap-analysis-only/--analyze-gaps 同时使用。")
+    if args.compile_approved_rules and (
+        args.validate_candidates or args.gap_analysis_only or args.analyze_gaps
+    ):
+        parser.error(
+            "--compile-approved-rules 不能与 --validate-candidates/"
+            "--gap-analysis-only/--analyze-gaps 同时使用。"
+        )
+    if args.rule_export_dir and not args.compile_approved_rules:
+        parser.error("--rule-export-dir 必须与 --compile-approved-rules 同时使用。")
+    if args.compiled_prompt_output and not args.compile_approved_rules:
+        parser.error("--compiled-prompt-output 必须与 --compile-approved-rules 同时使用。")
+    if args.prompt_manifest_output and not args.compiled_prompt_output:
+        parser.error("--prompt-manifest-output 必须与 --compiled-prompt-output 同时使用。")
 
     if args.gap_analysis_only:
         args.analyze_gaps = True
@@ -3368,10 +3468,92 @@ CANDIDATE_HEADERS = [
     "审核人",
     "审核备注",
     "资料版本",
+    "规则层级",
+    "适用范围",
+    "人工必要条件",
+    "人工排除条件",
+    "必须保护能力",
+    "Hard Negative Case ID",
+    "裁决版本",
+    "裁决复用状态",
+    "覆盖规则ID",
+    "需人工裁决Case ID",
 ]
 
 BADCASE_MANUAL_HEADERS = ("人工归因", "人工备注")
-CANDIDATE_MANUAL_HEADERS = ("是否采纳", "审核人", "审核备注", "资料版本")
+CANDIDATE_MANUAL_HEADERS = (
+    "是否采纳",
+    "审核人",
+    "审核备注",
+    "资料版本",
+    "规则层级",
+    "适用范围",
+    "人工必要条件",
+    "人工排除条件",
+    "必须保护能力",
+    "Hard Negative Case ID",
+    "裁决版本",
+)
+CANDIDATE_REUSE_HEADERS = (
+    "裁决复用状态",
+    "覆盖规则ID",
+    "需人工裁决Case ID",
+)
+RULE_LEVELS = ("提示词规则", "确定性代码", "检索示例", "保留人工")
+RULE_REGISTRY_HEADERS = [
+    "规则ID",
+    "来源候选ID",
+    "Knowledge Gap ID",
+    "目标标签",
+    "规则层级",
+    "适用范围",
+    "人工必要条件",
+    "人工排除条件",
+    "必须保护能力",
+    "建议规则正文",
+    "正向证据",
+    "负向边界/Hard Negative",
+    "最小上下文证据链",
+    "支持Case数",
+    "独立支持key数",
+    "支持Case ID",
+    "Hard Negative Case ID",
+    "冲突标签",
+    "审核人",
+    "审核备注",
+    "裁决版本",
+    "规则内容SHA256",
+    "候选回归版本",
+    "候选回归结论",
+    "自动化状态",
+    "阻断原因",
+    "Prompt编译片段",
+]
+RULE_TEST_HEADERS = [
+    "规则ID",
+    "来源候选ID",
+    "测试类型",
+    "Case ID",
+    "session_id/keyid",
+    "目标标签",
+    "期望约束",
+    "测试状态",
+    "说明",
+]
+ADJUDICATION_MEMORY_HEADERS = [
+    "Case ID",
+    "session_id/keyid",
+    "覆盖类型",
+    "规则ID",
+    "来源候选ID",
+    "目标标签",
+    "期望约束",
+    "审核人",
+    "裁决版本",
+    "候选回归版本",
+    "复用状态",
+    "规则内容SHA256",
+]
 REGRESSION_DETAIL_HEADERS = [
     "回归版本",
     "主表行号",
@@ -5372,6 +5554,71 @@ def candidate_identifier(cluster: GapCluster) -> str:
     return "CK-" + cluster.cluster_id.removeprefix("KG-")
 
 
+def adjudication_memory_records(wb: Any) -> list[dict[str, str]]:
+    """读取已通过回归的 Case 级裁决记忆；真实对话正文不进入该索引。"""
+    if ADJUDICATION_MEMORY_SHEET not in wb.sheetnames:
+        return []
+    ws = wb[ADJUDICATION_MEMORY_SHEET]
+    headers = [text(ws.cell(1, col).value) for col in range(1, ws.max_column + 1)]
+    records: list[dict[str, str]] = []
+    for row_num in range(2, ws.max_row + 1):
+        record = {
+            header: text(ws.cell(row_num, col_num).value)
+            for col_num, header in enumerate(headers, start=1)
+            if header
+        }
+        if record.get("Case ID"):
+            records.append(record)
+    return records
+
+
+def candidate_adjudication_reuse(
+    cluster: GapCluster,
+    memory_records: list[dict[str, str]],
+) -> tuple[str, list[str], list[str]]:
+    """判断候选支持 Case 是否已被同一条成功规则完整覆盖。
+
+    这里只做 Case ID 和目标标签的确定性精确复用。语义相似但 ID 不同的新 Case
+    仍进入人工裁决，避免把“看起来相似”误当成同一业务边界。
+    """
+    support_case_ids = unique_keep_order(cluster.support_case_ids)
+    target_labels = canonical_label_set("、".join(cluster.target_labels))
+    if not support_case_ids or not target_labels:
+        return "待人工裁决", [], support_case_ids
+
+    cases_by_rule: dict[str, set[str]] = {}
+    for record in memory_records:
+        if record.get("复用状态") != "可复用" or record.get("覆盖类型") != "正向锚点":
+            continue
+        memory_labels = canonical_label_set(record.get("目标标签", ""))
+        if not target_labels.issubset(memory_labels):
+            continue
+        rule_id = record.get("规则ID", "")
+        case_id = record.get("Case ID", "")
+        if rule_id and case_id:
+            cases_by_rule.setdefault(rule_id, set()).add(case_id)
+
+    support_set = set(support_case_ids)
+    full_rules = [
+        rule_id
+        for rule_id, covered_case_ids in cases_by_rule.items()
+        if support_set.issubset(covered_case_ids)
+    ]
+    if full_rules:
+        return "已复用成功裁决", full_rules, []
+
+    covered_case_ids = set().union(*cases_by_rule.values()) if cases_by_rule else set()
+    uncovered = [case_id for case_id in support_case_ids if case_id not in covered_case_ids]
+    covering_rules = [
+        rule_id
+        for rule_id, case_ids in cases_by_rule.items()
+        if case_ids & support_set
+    ]
+    if len(uncovered) < len(support_case_ids):
+        return "部分Case已裁决", covering_rules, uncovered
+    return "待人工裁决", [], support_case_ids
+
+
 def write_candidate_sheet(
     wb: Any,
     clusters: list[GapCluster],
@@ -5381,6 +5628,7 @@ def write_candidate_sheet(
     existing_rows: dict[str, dict[str, str]],
 ) -> int:
     """只把达到证据门槛的聚类输出为待人工审核候选资料。"""
+    memory_records = adjudication_memory_records(wb)
     if CANDIDATE_SHEET in wb.sheetnames:
         del wb[CANDIDATE_SHEET]
     ws = wb.create_sheet(CANDIDATE_SHEET)
@@ -5392,6 +5640,19 @@ def write_candidate_sheet(
         candidate_count += 1
         candidate_id = candidate_identifier(cluster)
         old = existing_rows.get(candidate_id, {})
+        reuse_status, covering_rule_ids, uncovered_case_ids = candidate_adjudication_reuse(
+            cluster,
+            memory_records,
+        )
+        old_decision = text(old.get("是否采纳", ""))
+        if old_decision.lower() in ACCEPTED_CANDIDATE_VALUES:
+            decision = old_decision
+            reuse_status = "沿用原候选裁决"
+            uncovered_case_ids = []
+        elif reuse_status == "已复用成功裁决":
+            decision = "复用"
+        else:
+            decision = old_decision or "待审核"
         append_audit_row(
             ws,
             [
@@ -5411,10 +5672,20 @@ def write_candidate_sheet(
                 cluster.governance_status,
                 model_name,
                 generated_at,
-                old.get("是否采纳", "待审核"),
+                decision,
                 old.get("审核人", ""),
                 old.get("审核备注", ""),
                 old.get("资料版本", ""),
+                old.get("规则层级", "提示词规则"),
+                old.get("适用范围", "全局"),
+                old.get("人工必要条件", ""),
+                old.get("人工排除条件", ""),
+                old.get("必须保护能力", ""),
+                old.get("Hard Negative Case ID", ""),
+                old.get("裁决版本", ""),
+                reuse_status,
+                "、".join(covering_rule_ids),
+                "、".join(uncovered_case_ids),
             ]
         )
 
@@ -5433,6 +5704,16 @@ def write_candidate_sheet(
         "生成时间": 20,
         "是否采纳": 14,
         "审核备注": 38,
+        "规则层级": 16,
+        "适用范围": 18,
+        "人工必要条件": 48,
+        "人工排除条件": 48,
+        "必须保护能力": 48,
+        "Hard Negative Case ID": 42,
+        "裁决版本": 18,
+        "裁决复用状态": 20,
+        "覆盖规则ID": 30,
+        "需人工裁决Case ID": 44,
     }
     long_headers = {
         "建议新增内容",
@@ -5442,10 +5723,16 @@ def write_candidate_sheet(
         "支持Case ID",
         "可能误判风险",
         "审核备注",
+        "人工必要条件",
+        "人工排除条件",
+        "必须保护能力",
+        "Hard Negative Case ID",
+        "需人工裁决Case ID",
     }
     style_table_sheet(ws, CANDIDATE_HEADERS, widths, long_headers, row_height=78)
     header_map = {name: idx + 1 for idx, name in enumerate(CANDIDATE_HEADERS)}
-    add_list_validation(ws, header_map, "是否采纳", ["待审核", "是", "否"])
+    add_list_validation(ws, header_map, "是否采纳", ["待审核", "是", "否", "复用"])
+    add_list_validation(ws, header_map, "规则层级", list(RULE_LEVELS))
     if ws.max_row >= 2:
         decision_col = get_column_letter(header_map["是否采纳"])
         full_range = f"A2:{get_column_letter(len(CANDIDATE_HEADERS))}{ws.max_row}"
@@ -5466,6 +5753,56 @@ def write_candidate_sheet(
     return candidate_count
 
 
+def ensure_candidate_governance_columns(wb: Any) -> int:
+    """为旧候选 Sheet 原位补齐结构化裁决列，不重建或丢失现有人工内容。"""
+    if CANDIDATE_SHEET not in wb.sheetnames:
+        return 0
+    ws = wb[CANDIDATE_SHEET]
+    headers = [text(ws.cell(1, col).value) for col in range(1, ws.max_column + 1)]
+    header_map = {header: index + 1 for index, header in enumerate(headers) if header}
+    added = 0
+    for header in CANDIDATE_MANUAL_HEADERS + CANDIDATE_REUSE_HEADERS:
+        if header in header_map:
+            continue
+        column = ws.max_column + 1
+        cell = ws.cell(1, column, header)
+        if ws.max_column > 1:
+            cell._style = copy.copy(ws.cell(1, 1)._style)
+            cell.alignment = copy.copy(ws.cell(1, 1).alignment)
+        header_map[header] = column
+        added += 1
+
+    defaults = {"规则层级": "提示词规则", "适用范围": "全局"}
+    for header, default in defaults.items():
+        column = header_map.get(header)
+        if column is None:
+            continue
+        for row_num in range(2, ws.max_row + 1):
+            if not text(ws.cell(row_num, column).value):
+                ws.cell(row_num, column, default)
+
+    if added:
+        for header, width in (
+            ("规则层级", 16),
+            ("适用范围", 18),
+            ("人工必要条件", 48),
+            ("人工排除条件", 48),
+            ("必须保护能力", 48),
+            ("Hard Negative Case ID", 42),
+            ("裁决版本", 18),
+            ("裁决复用状态", 20),
+            ("覆盖规则ID", 30),
+            ("需人工裁决Case ID", 44),
+        ):
+            column = header_map.get(header)
+            if column is not None:
+                ws.column_dimensions[get_column_letter(column)].width = width
+        add_list_validation(ws, header_map, "规则层级", list(RULE_LEVELS))
+        add_list_validation(ws, header_map, "是否采纳", ["待审核", "是", "否", "复用"])
+        ws.auto_filter.ref = f"A1:{get_column_letter(ws.max_column)}{ws.max_row}"
+    return added
+
+
 def accepted_candidate_records(wb: Any) -> list[dict[str, str]]:
     """按候选资料 Sheet 顺序返回已由人工明确采纳的资料。"""
     records = read_sheet_records(wb, CANDIDATE_SHEET, "候选资料ID")
@@ -5474,6 +5811,30 @@ def accepted_candidate_records(wb: Any) -> list[dict[str, str]]:
         for record in records.values()
         if text(record.get("是否采纳", "")).lower() in ACCEPTED_CANDIDATE_VALUES
     ]
+
+
+def candidate_adjudication_sha256(candidates: list[dict[str, str]]) -> str:
+    """摘要当前获批候选的规则语义与人工裁决，防止修改后复用旧回归。"""
+    governed_headers = [
+        "候选资料ID",
+        "Knowledge Gap ID",
+        "目标标签",
+        "资料类型",
+        "建议新增内容",
+        "正向证据",
+        "排除条件/Hard Negative",
+        "最小上下文证据链",
+        "支持Case ID",
+        "冲突标签",
+        *CANDIDATE_MANUAL_HEADERS,
+    ]
+    payload = [
+        {header: text(candidate.get(header)) for header in governed_headers}
+        for candidate in candidates
+    ]
+    return sha256_text(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    )
 
 
 def build_candidate_regression_prompt(
@@ -5489,14 +5850,23 @@ def build_candidate_regression_prompt(
     ]
     for record in candidates:
         candidate_id = text(record.get("候选资料ID"))
+        required_conditions = text(record.get("人工必要条件")) or text(
+            record.get("正向证据")
+        )
+        excluded_conditions = text(record.get("人工排除条件")) or text(
+            record.get("排除条件/Hard Negative")
+        )
         sections.append(
             "\n".join(
                 [
                     f"## {candidate_id}｜目标标签：{text(record.get('目标标签')) or '未填写'}",
                     f"资料类型：{text(record.get('资料类型')) or '未填写'}",
+                    f"规则层级：{text(record.get('规则层级')) or '提示词规则'}",
+                    f"适用范围：{text(record.get('适用范围')) or '全局'}",
                     f"建议新增内容：{text(record.get('建议新增内容')) or '未填写'}",
-                    f"正向证据：{text(record.get('正向证据')) or '未填写'}",
-                    f"排除条件/Hard Negative：{text(record.get('排除条件/Hard Negative')) or '未填写'}",
+                    f"必要条件：{required_conditions or '未填写'}",
+                    f"排除条件/Hard Negative：{excluded_conditions or '未填写'}",
+                    f"必须保护能力：{text(record.get('必须保护能力')) or '未填写'}",
                     f"最小上下文证据链：{text(record.get('最小上下文证据链')) or '未填写'}",
                     f"可能误判风险：{text(record.get('可能误判风险')) or '未填写'}",
                     f"冲突标签：{text(record.get('冲突标签')) or '无'}",
@@ -5884,6 +6254,15 @@ def write_candidate_regression_summary_sheet(
     audit_rows = [
         ("审计", "回归版本", regression_version, "", "", "", "候选内容、模型配置和评测数据共同决定"),
         ("审计", "候选资料ID", candidate_ids, "", "", "", "仅包含人工审核是否采纳=是的候选"),
+        (
+            "审计",
+            "裁决内容SHA256",
+            candidate_adjudication_sha256(candidates),
+            "",
+            "",
+            "",
+            "人工修改候选或裁决字段后，该摘要变化，旧回归不得用于晋级",
+        ),
         ("审计", "模型", text(args.model), "", "", "", "与基线运行配置一致"),
         ("审计", "评测范围", text(args.evaluation_scope), "", "", "", "复用当前基线评测范围"),
         ("审计", "最大允许指标下降", summary["max_metric_drop"], "", "", "", "0 表示不允许总体或单标签召回下降"),
@@ -5981,6 +6360,900 @@ def write_candidate_regression_summary_sheet(
                 fill=PatternFill("solid", fgColor="FCE8E6"),
             ),
         )
+
+
+def split_identifier_list(value: object) -> list[str]:
+    """把 Case ID、候选 ID 等审计标识拆成稳定的去重列表。"""
+    return unique_keep_order(
+        item.strip()
+        for item in re.split(r"[、,，;；\s]+", text(value))
+        if item.strip()
+    )
+
+
+def candidate_regression_gate(wb: Any) -> dict[str, Any]:
+    """读取最近一次候选回归结论，作为规则编译后的自动晋级门。"""
+    result: dict[str, Any] = {
+        "version": "",
+        "candidate_ids": [],
+        "adjudication_sha256": "",
+        "content_matches": False,
+        "decision": "未执行",
+        "regressed_cases": None,
+        "passed": False,
+    }
+    if REGRESSION_SUMMARY_SHEET not in wb.sheetnames:
+        return result
+    ws = wb[REGRESSION_SUMMARY_SHEET]
+    for row_num in range(2, ws.max_row + 1):
+        metric = text(ws.cell(row_num, 2).value)
+        baseline = text(ws.cell(row_num, 3).value)
+        candidate = text(ws.cell(row_num, 4).value)
+        if metric == "回归版本":
+            result["version"] = baseline or candidate
+        elif metric == "候选资料ID":
+            result["candidate_ids"] = split_identifier_list(baseline or candidate)
+        elif metric == "裁决内容SHA256":
+            result["adjudication_sha256"] = baseline or candidate
+        elif metric == "退化Case数":
+            try:
+                result["regressed_cases"] = int(float(candidate or baseline or 0))
+            except ValueError:
+                result["regressed_cases"] = None
+        elif metric == "采纳建议":
+            result["decision"] = candidate or baseline or "未执行"
+    result["passed"] = (
+        result["decision"] == "建议采纳"
+        and result["regressed_cases"] == 0
+        and bool(result["version"])
+    )
+    return result
+
+
+def badcase_rule_context(wb: Any) -> dict[str, dict[str, str]]:
+    """读取规则编译需要的 Case 到 keyid、标签和证据映射。"""
+    return read_sheet_records(wb, BADCASE_SHEET, "BadCase ID")
+
+
+def structured_rule_prompt_fragment(rule: StructuredRule) -> str:
+    """把结构化规则确定性编译为可插入候选 Prompt 的最小片段。"""
+    labels = "、".join(rule.target_labels) or "未填写"
+    return "\n".join(
+        [
+            f"## {rule.rule_id}｜目标标签：{labels}",
+            f"适用范围：{rule.scope}",
+            f"必要条件：{rule.required_conditions}",
+            f"排除条件：{rule.excluded_conditions}",
+            f"必须保护能力：{rule.protected_capability}",
+            f"规则正文：{rule.suggested_rule}",
+        ]
+    )
+
+
+def structured_rule_from_candidate(
+    record: dict[str, str],
+    case_context: dict[str, dict[str, str]],
+    regression_gate: dict[str, Any],
+    min_support: int,
+) -> StructuredRule:
+    """把一条人工采纳候选编译成结构化规则并计算阻断原因。"""
+    candidate_id = text(record.get("候选资料ID"))
+    target_labels = string_list(record.get("目标标签"))
+    rule_level = text(record.get("规则层级")) or "提示词规则"
+    scope = text(record.get("适用范围")) or "全局"
+    required_conditions = text(record.get("人工必要条件"))
+    excluded_conditions = text(record.get("人工排除条件"))
+    protected_capability = text(record.get("必须保护能力"))
+    support_case_ids = split_identifier_list(record.get("支持Case ID"))
+    hard_negative_case_ids = split_identifier_list(
+        record.get("Hard Negative Case ID")
+    )
+    conflict_labels = string_list(record.get("冲突标签"))
+    reviewer = text(record.get("审核人"))
+    review_note = text(record.get("审核备注"))
+    adjudication_version = text(record.get("裁决版本")) or text(
+        record.get("资料版本")
+    )
+    suggested_rule = text(record.get("建议新增内容"))
+
+    missing_support_case_ids = [
+        case_id for case_id in support_case_ids if case_id not in case_context
+    ]
+    missing_hard_negative_case_ids = [
+        case_id for case_id in hard_negative_case_ids if case_id not in case_context
+    ]
+    independent_support_keys = unique_keep_order(
+        text(case_context.get(case_id, {}).get("session_id/keyid"))
+        for case_id in support_case_ids
+        if text(case_context.get(case_id, {}).get("session_id/keyid"))
+    )
+    issues: list[str] = []
+    if not candidate_id:
+        issues.append("缺少候选资料ID")
+    if not target_labels:
+        issues.append("缺少目标标签")
+    if rule_level not in RULE_LEVELS:
+        issues.append("规则层级不合法")
+    if not required_conditions:
+        issues.append("缺少人工必要条件")
+    if not excluded_conditions:
+        issues.append("缺少人工排除条件")
+    if not protected_capability:
+        issues.append("缺少必须保护能力")
+    if not hard_negative_case_ids:
+        issues.append("缺少Hard Negative Case ID")
+    elif missing_hard_negative_case_ids:
+        issues.append(
+            "Hard Negative无法定位：" + "、".join(missing_hard_negative_case_ids)
+        )
+    if missing_support_case_ids:
+        issues.append("支持Case无法定位：" + "、".join(missing_support_case_ids))
+    if len(independent_support_keys) < min_support:
+        issues.append(
+            f"独立支持key不足：{len(independent_support_keys)} < {min_support}"
+        )
+    if not suggested_rule:
+        issues.append("缺少建议规则正文")
+    if not reviewer:
+        issues.append("缺少审核人")
+    if not adjudication_version:
+        issues.append("缺少裁决版本")
+    if conflict_labels and not review_note:
+        issues.append("存在冲突标签但缺少人工审核备注")
+
+    semantic_payload = {
+        "candidate_id": candidate_id,
+        "labels": sorted(target_labels),
+        "rule_level": rule_level,
+        "scope": scope,
+        "required_conditions": required_conditions,
+        "excluded_conditions": excluded_conditions,
+        "protected_capability": protected_capability,
+        "support_case_ids": sorted(support_case_ids),
+        "hard_negative_case_ids": sorted(hard_negative_case_ids),
+        "independent_support_keys": sorted(independent_support_keys),
+        "conflict_labels": sorted(conflict_labels),
+        "suggested_rule": suggested_rule,
+        "adjudication_version": adjudication_version,
+    }
+    content_sha256 = sha256_text(
+        json.dumps(
+            semantic_payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    )
+    rule_id = "RULE-" + content_sha256[:12]
+    regression_candidate_ids = set(regression_gate.get("candidate_ids", []))
+    regression_passed = (
+        bool(regression_gate.get("passed"))
+        and bool(regression_gate.get("content_matches"))
+        and candidate_id in regression_candidate_ids
+    )
+    if issues:
+        automation_status = "阻断"
+    elif rule_level == "保留人工":
+        automation_status = "人工保留"
+    elif regression_passed:
+        automation_status = "可晋级"
+    else:
+        automation_status = "待回归"
+
+    rule = StructuredRule(
+        rule_id=rule_id,
+        candidate_id=candidate_id,
+        knowledge_gap_id=text(record.get("Knowledge Gap ID")),
+        target_labels=target_labels,
+        rule_level=rule_level,
+        scope=scope,
+        required_conditions=required_conditions,
+        excluded_conditions=excluded_conditions,
+        protected_capability=protected_capability,
+        hard_negative_case_ids=hard_negative_case_ids,
+        support_case_ids=support_case_ids,
+        independent_support_keys=independent_support_keys,
+        suggested_rule=suggested_rule,
+        positive_evidence=text(record.get("正向证据")),
+        negative_boundary=text(record.get("排除条件/Hard Negative")),
+        minimum_context_chain=text(record.get("最小上下文证据链")) or "无",
+        conflict_labels=conflict_labels,
+        reviewer=reviewer,
+        review_note=review_note,
+        adjudication_version=adjudication_version,
+        content_sha256=content_sha256,
+        prompt_fragment="",
+        regression_version=text(regression_gate.get("version")),
+        regression_decision=(
+            text(regression_gate.get("decision"))
+            if candidate_id in regression_candidate_ids
+            else "未覆盖当前候选"
+        ),
+        automation_status=automation_status,
+        blocking_issues=issues,
+    )
+    rule.prompt_fragment = structured_rule_prompt_fragment(rule)
+    return rule
+
+
+def build_structured_rules(wb: Any, min_support: int) -> list[StructuredRule]:
+    """编译新采纳候选，并把明确复用的既有成功规则带入当前规则集。"""
+    candidates = accepted_candidate_records(wb)
+    context = badcase_rule_context(wb)
+    gate = candidate_regression_gate(wb)
+    gate["content_matches"] = bool(gate.get("adjudication_sha256")) and (
+        gate["adjudication_sha256"] == candidate_adjudication_sha256(candidates)
+    )
+    compiled = [
+        structured_rule_from_candidate(record, context, gate, min_support)
+        for record in candidates
+    ]
+    carried = reused_structured_rules(wb, context)
+    by_rule_id = {rule.rule_id: rule for rule in carried}
+    for rule in compiled:
+        by_rule_id[rule.rule_id] = rule
+    return list(by_rule_id.values())
+
+
+def structured_rule_from_registry_record(
+    record: dict[str, str],
+    case_context: dict[str, dict[str, str]],
+) -> StructuredRule:
+    """把规则注册表中的既有成功规则恢复为结构化对象，用于跨轮次复用。"""
+    support_case_ids = split_identifier_list(record.get("支持Case ID"))
+    independent_support_keys = unique_keep_order(
+        text(case_context.get(case_id, {}).get("session_id/keyid"))
+        for case_id in support_case_ids
+        if text(case_context.get(case_id, {}).get("session_id/keyid"))
+    )
+    rule = StructuredRule(
+        rule_id=text(record.get("规则ID")),
+        candidate_id=text(record.get("来源候选ID")),
+        knowledge_gap_id=text(record.get("Knowledge Gap ID")),
+        target_labels=string_list(record.get("目标标签")),
+        rule_level=text(record.get("规则层级")),
+        scope=text(record.get("适用范围")),
+        required_conditions=text(record.get("人工必要条件")),
+        excluded_conditions=text(record.get("人工排除条件")),
+        protected_capability=text(record.get("必须保护能力")),
+        hard_negative_case_ids=split_identifier_list(
+            record.get("Hard Negative Case ID")
+        ),
+        support_case_ids=support_case_ids,
+        independent_support_keys=independent_support_keys,
+        suggested_rule=text(record.get("建议规则正文")),
+        positive_evidence=text(record.get("正向证据")),
+        negative_boundary=text(record.get("负向边界/Hard Negative")),
+        minimum_context_chain=text(record.get("最小上下文证据链")),
+        conflict_labels=string_list(record.get("冲突标签")),
+        reviewer=text(record.get("审核人")),
+        review_note=text(record.get("审核备注")),
+        adjudication_version=text(record.get("裁决版本")),
+        content_sha256=text(record.get("规则内容SHA256")),
+        prompt_fragment=text(record.get("Prompt编译片段")),
+        regression_version=text(record.get("候选回归版本")),
+        regression_decision=text(record.get("候选回归结论")),
+        automation_status=text(record.get("自动化状态")),
+        blocking_issues=split_identifier_list(record.get("阻断原因")),
+    )
+    if not rule.prompt_fragment:
+        rule.prompt_fragment = structured_rule_prompt_fragment(rule)
+    return rule
+
+
+def structured_rule_content_sha256(rule: StructuredRule) -> str:
+    """按裁决语义重算规则摘要，用于拒绝被修改或上下文已漂移的复用记录。"""
+    semantic_payload = {
+        "candidate_id": rule.candidate_id,
+        "labels": sorted(rule.target_labels),
+        "rule_level": rule.rule_level,
+        "scope": rule.scope,
+        "required_conditions": rule.required_conditions,
+        "excluded_conditions": rule.excluded_conditions,
+        "protected_capability": rule.protected_capability,
+        "support_case_ids": sorted(rule.support_case_ids),
+        "hard_negative_case_ids": sorted(rule.hard_negative_case_ids),
+        "independent_support_keys": sorted(rule.independent_support_keys),
+        "conflict_labels": sorted(rule.conflict_labels),
+        "suggested_rule": rule.suggested_rule,
+        "adjudication_version": rule.adjudication_version,
+    }
+    return sha256_text(
+        json.dumps(
+            semantic_payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    )
+
+
+def reused_structured_rules(
+    wb: Any,
+    case_context: dict[str, dict[str, str]],
+) -> list[StructuredRule]:
+    """恢复“复用”候选指向的既有可晋级规则，避免下一次编译把它们丢掉。"""
+    if CANDIDATE_SHEET not in wb.sheetnames or RULE_REGISTRY_SHEET not in wb.sheetnames:
+        return []
+    candidate_records = read_sheet_records(wb, CANDIDATE_SHEET, "候选资料ID")
+    requested_rule_ids: list[str] = []
+    for record in candidate_records.values():
+        if text(record.get("是否采纳")) != "复用":
+            continue
+        requested_rule_ids.extend(split_identifier_list(record.get("覆盖规则ID")))
+    requested = set(requested_rule_ids)
+    if not requested:
+        return []
+
+    reusable_rule_ids = {
+        record.get("规则ID", "")
+        for record in adjudication_memory_records(wb)
+        if record.get("复用状态") == "可复用"
+    }
+    registry_records = read_sheet_records(wb, RULE_REGISTRY_SHEET, "规则ID")
+    rules: list[StructuredRule] = []
+    for rule_id in unique_keep_order(requested_rule_ids):
+        record = registry_records.get(rule_id)
+        if (
+            not record
+            or rule_id not in reusable_rule_ids
+            or text(record.get("自动化状态")) != "可晋级"
+        ):
+            continue
+        rule = structured_rule_from_registry_record(record, case_context)
+        recalculated_sha256 = structured_rule_content_sha256(rule)
+        if (
+            rule.content_sha256 != recalculated_sha256
+            or rule.rule_id != "RULE-" + recalculated_sha256[:12]
+        ):
+            continue
+        rules.append(rule)
+    return rules
+
+
+def rule_registry_record(rule: StructuredRule) -> list[Any]:
+    """把结构化规则转换成规则注册表的一行。"""
+    return [
+        rule.rule_id,
+        rule.candidate_id,
+        rule.knowledge_gap_id,
+        "、".join(rule.target_labels),
+        rule.rule_level,
+        rule.scope,
+        rule.required_conditions,
+        rule.excluded_conditions,
+        rule.protected_capability,
+        rule.suggested_rule,
+        rule.positive_evidence,
+        rule.negative_boundary,
+        rule.minimum_context_chain,
+        len(rule.support_case_ids),
+        len(rule.independent_support_keys),
+        "、".join(rule.support_case_ids),
+        "、".join(rule.hard_negative_case_ids),
+        "、".join(rule.conflict_labels),
+        rule.reviewer,
+        rule.review_note,
+        rule.adjudication_version,
+        rule.content_sha256,
+        rule.regression_version,
+        rule.regression_decision,
+        rule.automation_status,
+        "；".join(rule.blocking_issues),
+        rule.prompt_fragment,
+    ]
+
+
+def write_rule_registry_sheet(wb: Any, rules: list[StructuredRule]) -> None:
+    """重建规则注册表，展示结构完整性与晋级门槛。"""
+    if RULE_REGISTRY_SHEET in wb.sheetnames:
+        del wb[RULE_REGISTRY_SHEET]
+    ws = wb.create_sheet(RULE_REGISTRY_SHEET)
+    ws.append(RULE_REGISTRY_HEADERS)
+    for rule in rules:
+        append_audit_row(ws, rule_registry_record(rule))
+    style_table_sheet(
+        ws,
+        RULE_REGISTRY_HEADERS,
+        {
+            "规则ID": 22,
+            "来源候选ID": 22,
+            "目标标签": 22,
+            "规则层级": 16,
+            "适用范围": 18,
+            "人工必要条件": 48,
+            "人工排除条件": 48,
+            "必须保护能力": 48,
+            "建议规则正文": 58,
+            "支持Case ID": 48,
+            "Hard Negative Case ID": 46,
+            "规则内容SHA256": 66,
+            "自动化状态": 16,
+            "阻断原因": 52,
+            "Prompt编译片段": 66,
+        },
+        {
+            "人工必要条件",
+            "人工排除条件",
+            "必须保护能力",
+            "建议规则正文",
+            "正向证据",
+            "负向边界/Hard Negative",
+            "支持Case ID",
+            "Hard Negative Case ID",
+            "审核备注",
+            "阻断原因",
+            "Prompt编译片段",
+        },
+        row_height=92,
+    )
+    if ws.max_row >= 2:
+        status_col = get_column_letter(RULE_REGISTRY_HEADERS.index("自动化状态") + 1)
+        full_range = f"A2:{get_column_letter(len(RULE_REGISTRY_HEADERS))}{ws.max_row}"
+        for status, color in (
+            ("可晋级", "E2F0D9"),
+            ("待回归", "FFF4CE"),
+            ("阻断", "FCE8E6"),
+            ("人工保留", "D9EAF7"),
+        ):
+            ws.conditional_formatting.add(
+                full_range,
+                FormulaRule(
+                    formula=[f'${status_col}2="{status}"'],
+                    fill=PatternFill("solid", fgColor=color),
+                ),
+            )
+
+
+def rule_test_rows(
+    rules: list[StructuredRule],
+    case_context: dict[str, dict[str, str]],
+) -> list[list[str]]:
+    """由正向支持、Hard Negative 和保护能力生成规则级测试约束。"""
+    rows: list[list[str]] = []
+    for rule in rules:
+        labels = "、".join(rule.target_labels)
+        for case_id in rule.support_case_ids:
+            context = case_context.get(case_id, {})
+            rows.append(
+                [
+                    rule.rule_id,
+                    rule.candidate_id,
+                    "正向锚点",
+                    case_id,
+                    text(context.get("session_id/keyid")),
+                    labels,
+                    "必须保持命中目标标签",
+                    "可定位" if context else "待定位",
+                    "来自候选支持 Case",
+                ]
+            )
+        for case_id in rule.hard_negative_case_ids:
+            context = case_context.get(case_id, {})
+            rows.append(
+                [
+                    rule.rule_id,
+                    rule.candidate_id,
+                    "Hard Negative",
+                    case_id,
+                    text(context.get("session_id/keyid")),
+                    labels,
+                    "不得仅因该规则命中目标标签",
+                    "可定位" if context else "待定位",
+                    rule.excluded_conditions,
+                ]
+            )
+        rows.append(
+            [
+                rule.rule_id,
+                rule.candidate_id,
+                "保护能力",
+                "",
+                "",
+                labels,
+                "规则修改不得破坏该能力",
+                "待绑定Case",
+                rule.protected_capability,
+            ]
+        )
+    return rows
+
+
+def write_rule_test_sheet(wb: Any, rules: list[StructuredRule]) -> int:
+    """重建规则回归样例 Sheet，并返回生成的约束行数。"""
+    if RULE_TEST_SHEET in wb.sheetnames:
+        del wb[RULE_TEST_SHEET]
+    ws = wb.create_sheet(RULE_TEST_SHEET)
+    ws.append(RULE_TEST_HEADERS)
+    rows = rule_test_rows(rules, badcase_rule_context(wb))
+    for row in rows:
+        append_audit_row(ws, row)
+    style_table_sheet(
+        ws,
+        RULE_TEST_HEADERS,
+        {
+            "规则ID": 22,
+            "来源候选ID": 22,
+            "测试类型": 18,
+            "Case ID": 24,
+            "session_id/keyid": 24,
+            "目标标签": 24,
+            "期望约束": 38,
+            "测试状态": 16,
+            "说明": 58,
+        },
+        {"期望约束", "说明"},
+        row_height=48,
+    )
+    return len(rows)
+
+
+def build_adjudication_memory(
+    rules: list[StructuredRule],
+    case_context: dict[str, dict[str, str]],
+) -> list[dict[str, str]]:
+    """把成功规则的正向与 Hard Negative Case 编译为可复用裁决记忆。"""
+    records: list[dict[str, str]] = []
+    for rule in rules:
+        if rule.automation_status != "可晋级":
+            continue
+        labels = "、".join(rule.target_labels)
+        for coverage_type, case_ids, expected_constraint in (
+            ("正向锚点", rule.support_case_ids, "必须保持命中目标标签"),
+            (
+                "Hard Negative",
+                rule.hard_negative_case_ids,
+                "不得仅因该规则命中目标标签",
+            ),
+        ):
+            for case_id in case_ids:
+                context = case_context.get(case_id, {})
+                records.append(
+                    {
+                        "case_id": case_id,
+                        "session_key": text(context.get("session_id/keyid")),
+                        "coverage_type": coverage_type,
+                        "rule_id": rule.rule_id,
+                        "source_candidate_id": rule.candidate_id,
+                        "target_labels": labels,
+                        "expected_constraint": expected_constraint,
+                        "reviewer": rule.reviewer,
+                        "adjudication_version": rule.adjudication_version,
+                        "regression_version": rule.regression_version,
+                        "reuse_status": "可复用",
+                        "content_sha256": rule.content_sha256,
+                    }
+                )
+    return records
+
+
+def write_adjudication_memory_sheet(
+    wb: Any,
+    rules: list[StructuredRule],
+) -> int:
+    """重建 Case 级裁决复用索引，只收录已通过回归的规则。"""
+    if ADJUDICATION_MEMORY_SHEET in wb.sheetnames:
+        del wb[ADJUDICATION_MEMORY_SHEET]
+    ws = wb.create_sheet(ADJUDICATION_MEMORY_SHEET)
+    ws.append(ADJUDICATION_MEMORY_HEADERS)
+    records = build_adjudication_memory(rules, badcase_rule_context(wb))
+    for record in records:
+        append_audit_row(
+            ws,
+            [
+                record["case_id"],
+                record["session_key"],
+                record["coverage_type"],
+                record["rule_id"],
+                record["source_candidate_id"],
+                record["target_labels"],
+                record["expected_constraint"],
+                record["reviewer"],
+                record["adjudication_version"],
+                record["regression_version"],
+                record["reuse_status"],
+                record["content_sha256"],
+            ],
+        )
+    style_table_sheet(
+        ws,
+        ADJUDICATION_MEMORY_HEADERS,
+        {
+            "Case ID": 24,
+            "session_id/keyid": 24,
+            "覆盖类型": 18,
+            "规则ID": 22,
+            "来源候选ID": 22,
+            "目标标签": 24,
+            "期望约束": 38,
+            "审核人": 20,
+            "裁决版本": 20,
+            "候选回归版本": 22,
+            "复用状态": 16,
+            "规则内容SHA256": 66,
+        },
+        {"期望约束"},
+        row_height=42,
+    )
+    return len(records)
+
+
+def structured_rule_dict(rule: StructuredRule) -> dict[str, Any]:
+    """生成不包含真实对话正文的可发布规则 JSON。"""
+    return {
+        "rule_id": rule.rule_id,
+        "source_candidate_id": rule.candidate_id,
+        "knowledge_gap_id": rule.knowledge_gap_id,
+        "target_labels": rule.target_labels,
+        "rule_level": rule.rule_level,
+        "scope": rule.scope,
+        "required_conditions": rule.required_conditions,
+        "excluded_conditions": rule.excluded_conditions,
+        "protected_capability": rule.protected_capability,
+        "support_case_ids": rule.support_case_ids,
+        "hard_negative_case_ids": rule.hard_negative_case_ids,
+        "independent_support_count": len(rule.independent_support_keys),
+        "suggested_rule": rule.suggested_rule,
+        "conflict_labels": rule.conflict_labels,
+        "content_sha256": rule.content_sha256,
+        "reviewer": rule.reviewer,
+        "review_note": rule.review_note,
+        "adjudication_version": rule.adjudication_version,
+        "regression_version": rule.regression_version,
+        "regression_decision": rule.regression_decision,
+        "automation_status": rule.automation_status,
+        "blocking_issues": rule.blocking_issues,
+        "prompt_fragment": rule.prompt_fragment,
+    }
+
+
+def export_structured_rules(
+    rules: list[StructuredRule],
+    export_dir: Path,
+    case_context: dict[str, dict[str, str]] | None = None,
+) -> dict[str, str]:
+    """导出可晋级与待处理规则；不导出真实对话正文。"""
+    export_dir.mkdir(parents=True, exist_ok=True)
+    active_path = export_dir / "active_rules.json"
+    pending_path = export_dir / "pending_rules.json"
+    memory_path = export_dir / "adjudication_memory.json"
+    active = [
+        structured_rule_dict(rule)
+        for rule in rules
+        if rule.automation_status == "可晋级"
+    ]
+    pending = [
+        structured_rule_dict(rule)
+        for rule in rules
+        if rule.automation_status != "可晋级"
+    ]
+    active_path.write_text(
+        json.dumps(active, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    pending_path.write_text(
+        json.dumps(pending, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    memory = build_adjudication_memory(rules, case_context or {})
+    memory_path.write_text(
+        json.dumps(memory, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return {
+        "active_rules": str(active_path),
+        "pending_rules": str(pending_path),
+        "adjudication_memory": str(memory_path),
+    }
+
+
+def remove_managed_prompt_blocks(prompt_text: str) -> str:
+    """移除旧的 EVOSkill 自动编译块，确保重复编译不会不断追加规则。"""
+    pattern = re.compile(
+        r"\n### \[EVOSKILL_RULES:[^\]\r\n]+:BEGIN\]\n"
+        r".*?"
+        r"\n### \[EVOSKILL_RULES:[^\]\r\n]+:END\](?:\r?\n)+",
+        flags=re.DOTALL,
+    )
+    cleaned = pattern.sub("", prompt_text)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).rstrip() + "\n"
+
+
+def prompt_rule_block(label: str, rules: list[StructuredRule]) -> str:
+    """生成一个标签节下的受管规则块；人工文本被压为单行，避免破坏块边界。"""
+    marker_label = re.sub(r"[\]\r\n:]+", "_", label)
+    lines = [
+        f"### [EVOSKILL_RULES:{marker_label}:BEGIN]",
+        "以下增量规则已经人工裁决并通过候选回归；仅补充当前标签边界，排除条件优先。",
+    ]
+    for rule in sorted(rules, key=lambda item: item.rule_id):
+        compact = lambda value: re.sub(r"\s+", " ", text(value))
+        lines.extend(
+            [
+                f"#### {rule.rule_id}（裁决版本：{compact(rule.adjudication_version)}）",
+                f"- 适用范围：{compact(rule.scope)}",
+                f"- 必要条件：{compact(rule.required_conditions)}",
+                f"- 排除条件：{compact(rule.excluded_conditions)}",
+                f"- 必须保护能力：{compact(rule.protected_capability)}",
+                f"- 规则正文：{compact(rule.suggested_rule)}",
+            ]
+        )
+    lines.append(f"### [EVOSKILL_RULES:{marker_label}:END]")
+    return "\n".join(lines)
+
+
+def canonical_prompt_heading_labels(heading: str) -> set[str]:
+    """返回一个 Prompt 标题承载的标准标签；兼容合并的 0-2 / 3-4 情绪节。"""
+    labels: set[str] = set()
+    if re.search(r"0\s*[-~到至]\s*2", heading):
+        labels.add("【0-2】")
+    if re.search(r"3\s*[-~到至]\s*4", heading):
+        labels.add("【3-4】")
+    canonical = canonical_label(heading)
+    if canonical:
+        labels.add(canonical)
+    return labels
+
+
+def compile_candidate_prompt(
+    baseline_prompt: str,
+    rules: list[StructuredRule],
+    baseline_path: Path,
+    output_path: Path,
+    created_at: str = "",
+) -> tuple[str, dict[str, Any]]:
+    """把已晋级提示词规则合并进对应标签节，返回候选 Prompt 与版本清单。"""
+    if baseline_path.resolve() == output_path.resolve():
+        raise ValueError("候选 Prompt 输出路径不能与基线 Prompt 相同。")
+    if not baseline_prompt.strip():
+        raise ValueError("基线 Prompt 为空，无法编译候选 Prompt。")
+
+    eligible = [
+        rule
+        for rule in rules
+        if rule.automation_status == "可晋级" and rule.rule_level == "提示词规则"
+    ]
+    if not eligible:
+        raise ValueError("没有“可晋级 + 提示词规则”的规则，未生成候选 Prompt。")
+
+    rules_by_label: dict[str, list[StructuredRule]] = {}
+    for rule in eligible:
+        for raw_label in rule.target_labels:
+            label = canonical_label(raw_label)
+            if not label:
+                raise ValueError(f"规则 {rule.rule_id} 的目标标签无法标准化。")
+            rules_by_label.setdefault(label, []).append(rule)
+
+    clean_prompt = remove_managed_prompt_blocks(baseline_prompt)
+    lines = clean_prompt.splitlines(keepends=True)
+    heading_indexes: dict[str, int] = {}
+    for index, line in enumerate(lines):
+        match = re.match(r"^##\s+(.+?)\s*$", line.rstrip("\r\n"))
+        if not match:
+            continue
+        for heading_label in canonical_prompt_heading_labels(match.group(1)):
+            if heading_label in rules_by_label and heading_label not in heading_indexes:
+                heading_indexes[heading_label] = index
+
+    missing_labels = [label for label in rules_by_label if label not in heading_indexes]
+    if missing_labels:
+        raise ValueError(
+            "基线 Prompt 中找不到目标标签标题：" + "、".join(missing_labels)
+        )
+
+    labels_by_heading_index: dict[int, list[str]] = {}
+    for label, index in heading_indexes.items():
+        labels_by_heading_index.setdefault(index, []).append(label)
+    for index in sorted(labels_by_heading_index, reverse=True):
+        blocks = [
+            prompt_rule_block(label, rules_by_label[label])
+            for label in sorted(labels_by_heading_index[index])
+        ]
+        lines.insert(index + 1, "\n" + "\n\n".join(blocks) + "\n\n")
+    compiled_prompt = "".join(lines).rstrip() + "\n"
+
+    timestamp = created_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    readable_version = "PROMPT-" + re.sub(r"\D", "", timestamp)[:14]
+    included_rule_ids = unique_keep_order(
+        rule.rule_id for rule in sorted(eligible, key=lambda item: item.rule_id)
+    )
+    excluded_active_rules = [
+        {
+            "rule_id": rule.rule_id,
+            "rule_level": rule.rule_level,
+            "reason": "规则层级不属于提示词规则",
+        }
+        for rule in rules
+        if rule.automation_status == "可晋级" and rule.rule_level != "提示词规则"
+    ]
+    manifest = {
+        "schema_version": 1,
+        "compiler_version": PROMPT_COMPILER_VERSION,
+        "candidate_prompt_version": readable_version,
+        "created_at": timestamp,
+        "baseline_prompt": {
+            "path": str(baseline_path),
+            "sha256": sha256_text(baseline_prompt),
+        },
+        "compiled_prompt": {
+            "path": str(output_path),
+            "sha256": sha256_text(compiled_prompt),
+        },
+        "included_rules": [
+            {
+                "rule_id": rule.rule_id,
+                "target_labels": rule.target_labels,
+                "adjudication_version": rule.adjudication_version,
+                "regression_version": rule.regression_version,
+                "content_sha256": rule.content_sha256,
+            }
+            for rule in sorted(eligible, key=lambda item: item.rule_id)
+        ],
+        "included_rule_ids": included_rule_ids,
+        "excluded_active_rules": excluded_active_rules,
+        "release_status": "候选Prompt；仍需保护集、冻结集与发布审批",
+    }
+    return compiled_prompt, manifest
+
+
+def write_compiled_prompt(
+    prompt_text: str,
+    manifest: dict[str, Any],
+    output_path: Path,
+    manifest_path: Path,
+) -> dict[str, str]:
+    """写出候选 Prompt 和清单；路径校验在编译阶段完成。"""
+    if output_path.resolve() == manifest_path.resolve():
+        raise ValueError("候选 Prompt 与版本清单不能写到同一路径。")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(prompt_text, encoding="utf-8")
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return {"candidate_prompt": str(output_path), "prompt_manifest": str(manifest_path)}
+
+
+def compile_approved_rules(
+    wb: Any,
+    min_support: int,
+) -> tuple[list[StructuredRule], dict[str, Any]]:
+    """完成结构化规则、测试约束和裁决记忆编译，但不修改正式 Prompt。"""
+    migrated_columns = ensure_candidate_governance_columns(wb)
+    rules = build_structured_rules(wb, min_support)
+    write_rule_registry_sheet(wb, rules)
+    test_count = write_rule_test_sheet(wb, rules)
+    memory_count = write_adjudication_memory_sheet(wb, rules)
+    gate = candidate_regression_gate(wb)
+    gate["content_matches"] = bool(gate.get("adjudication_sha256")) and (
+        gate["adjudication_sha256"]
+        == candidate_adjudication_sha256(accepted_candidate_records(wb))
+    )
+    summary = {
+        "status": "complete",
+        "accepted_candidates": len(accepted_candidate_records(wb)),
+        "reused_existing_rules": len(reused_structured_rules(wb, badcase_rule_context(wb))),
+        "compiled_rule_count": len(rules),
+        "promotable_rules": sum(
+            rule.automation_status == "可晋级" for rule in rules
+        ),
+        "pending_regression_rules": sum(
+            rule.automation_status == "待回归" for rule in rules
+        ),
+        "blocked_rules": sum(rule.automation_status == "阻断" for rule in rules),
+        "human_only_rules": sum(
+            rule.automation_status == "人工保留" for rule in rules
+        ),
+        "generated_test_constraints": test_count,
+        "reusable_adjudicated_cases": memory_count,
+        "migrated_candidate_columns": migrated_columns,
+        "candidate_regression_version": gate["version"],
+        "candidate_regression_decision": gate["decision"],
+        "candidate_regression_content_matches": gate["content_matches"],
+        "safety_note": "只编译规则资产；候选Prompt必须写入新文件，不会修改Ground Truth。",
+    }
+    return rules, summary
 
 
 def prepare_candidate_regression_context(
@@ -6909,8 +8182,15 @@ def main() -> int:
             print(f"未指定 --output，将使用时间戳输出文件: {output_path}")
 
     # 提示词既作为 system 消息，也用于解析“## A4【标题】”形式的标签别名。
-    prompt_text = prompt_path.read_text(encoding="utf-8")
-    set_label_aliases_from_prompt(prompt_text)
+    # 仅编译规则 JSON 时不依赖 Prompt；要求生成候选 Prompt 时必须能读取基线文件。
+    if args.compiled_prompt_output and not prompt_path.exists():
+        raise FileNotFoundError(f"生成候选 Prompt 时找不到基线 Prompt: {prompt_path}")
+    if args.compile_approved_rules and not args.compiled_prompt_output and not prompt_path.exists():
+        prompt_text = ""
+    else:
+        prompt_text = prompt_path.read_text(encoding="utf-8")
+    if prompt_text:
+        set_label_aliases_from_prompt(prompt_text)
 
     # 补充业务中常见的历史名称，避免人工标签和模型输出因表面写法不同而错判。
     add_label_alias_group("A4", "用户认为携程客服服务存在问题", "用户认为携程服务存在问题")
@@ -6935,12 +8215,22 @@ def main() -> int:
     add_label_alias_group("B1", "舆情", "舆情相关", "B1【舆情】", "B1【舆情相关】")
 
     # 默认允许断点续跑：若输出文件已存在，就读取它而不是重新读取原始输入。
-    # 独立归因和候选回归都必须显式指定已有 --output，不重新读取原始输入发起基线跑测。
-    if args.validate_candidates:
+    # 独立归因、候选回归和规则编译都必须显式指定已有 --output，不重新读取原始输入发起基线跑测。
+    if args.validate_candidates or args.compile_approved_rules:
         if not args.output:
-            raise RuntimeError("--validate-candidates 必须同时指定已有的 --output 文件。")
+            mode = (
+                "--compile-approved-rules"
+                if args.compile_approved_rules
+                else "--validate-candidates"
+            )
+            raise RuntimeError(f"{mode} 必须同时指定已有的 --output 文件。")
         if not output_path.exists():
-            raise FileNotFoundError(f"--validate-candidates 找不到输出文件: {output_path}")
+            mode = (
+                "--compile-approved-rules"
+                if args.compile_approved_rules
+                else "--validate-candidates"
+            )
+            raise FileNotFoundError(f"{mode} 找不到输出文件: {output_path}")
         source_path = output_path
     elif args.gap_analysis_only:
         if not args.output:
@@ -6950,12 +8240,16 @@ def main() -> int:
         source_path = output_path
     else:
         source_path = output_path if args.resume and output_path.exists() else input_path
-    if args.dry_run and args.validate_candidates:
+    if args.dry_run and args.compile_approved_rules:
+        print(f"预演已有输出文件的规则编译: {output_path}")
+    elif args.dry_run and args.validate_candidates:
         print(f"预演已有输出文件的候选资料回归: {output_path}")
     elif args.dry_run and source_path == output_path:
         print(f"预演已有输出文件的断点状态: {output_path}")
     elif args.dry_run:
         print(f"预演新任务，不会创建输出文件: {output_path}")
+    elif args.compile_approved_rules:
+        print(f"检测到已有输出文件，进入人工裁决规则编译: {output_path}")
     elif args.validate_candidates:
         print(f"检测到已有输出文件，进入候选资料回归: {output_path}")
     elif source_path == output_path:
@@ -6965,6 +8259,81 @@ def main() -> int:
 
     # 以可编辑模式载入工作簿；data_only=False 保留公式本身而不是只读取缓存值。
     wb = load_workbook(source_path, read_only=False, data_only=False)
+
+    if args.validate_candidates:
+        migrated_columns = ensure_candidate_governance_columns(wb)
+        if migrated_columns:
+            print(
+                f"[candidate-governance] 已为旧候选资料补齐 {migrated_columns} 个结构化裁决列。",
+                flush=True,
+            )
+
+    # 人工裁决编译是纯本地治理步骤：生成规则、测试约束、复用索引与可选候选 Prompt，
+    # 不需要主数据 Sheet、不调用模型，也不覆盖基线 Prompt 或 Ground Truth。
+    if args.compile_approved_rules:
+        rules, summary = compile_approved_rules(wb, args.rule_min_support)
+        exports: dict[str, str] = {}
+        prompt_exports: dict[str, str] = {}
+        compiled_prompt_text = ""
+        prompt_manifest: dict[str, Any] = {}
+        compiled_prompt_path: Path | None = None
+        prompt_manifest_path: Path | None = None
+        if args.compiled_prompt_output:
+            compiled_prompt_path = normalize_path(args.compiled_prompt_output, ".txt")
+            prompt_manifest_path = (
+                normalize_path(args.prompt_manifest_output, ".json")
+                if args.prompt_manifest_output
+                else compiled_prompt_path.with_suffix(
+                    compiled_prompt_path.suffix + ".manifest.json"
+                )
+            )
+            protected_paths = {prompt_path.resolve(), output_path.resolve()}
+            if compiled_prompt_path.resolve() in protected_paths:
+                raise ValueError("候选 Prompt 不能覆盖基线 Prompt 或评估工作簿。")
+            if prompt_manifest_path.resolve() in protected_paths | {compiled_prompt_path.resolve()}:
+                raise ValueError("Prompt 版本清单不能覆盖基线 Prompt、候选 Prompt 或评估工作簿。")
+            compiled_prompt_text, prompt_manifest = compile_candidate_prompt(
+                prompt_text,
+                rules,
+                prompt_path,
+                compiled_prompt_path,
+            )
+        if not args.dry_run:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            wb.save(output_path)
+            if args.rule_export_dir:
+                exports = export_structured_rules(
+                    rules,
+                    Path(args.rule_export_dir),
+                    badcase_rule_context(wb),
+                )
+            if compiled_prompt_path is not None and prompt_manifest_path is not None:
+                prompt_exports = write_compiled_prompt(
+                    compiled_prompt_text,
+                    prompt_manifest,
+                    compiled_prompt_path,
+                    prompt_manifest_path,
+                )
+        elif compiled_prompt_path is not None and prompt_manifest_path is not None:
+            prompt_exports = {
+                "candidate_prompt": str(compiled_prompt_path),
+                "prompt_manifest": str(prompt_manifest_path),
+            }
+        summary.update(
+            {
+                "output": str(output_path),
+                "saved": not args.dry_run,
+                "exports": exports,
+                "prompt_compilation": {
+                    "requested": bool(args.compiled_prompt_output),
+                    "artifacts": prompt_exports,
+                    "included_rule_ids": prompt_manifest.get("included_rule_ids", []),
+                    "release_status": prompt_manifest.get("release_status", "未请求"),
+                },
+            }
+        )
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
 
     # 从旧“指标”Sheet 恢复历史墙钟耗时；新文件没有历史指标时得到 0.0。
     previous_elapsed = (

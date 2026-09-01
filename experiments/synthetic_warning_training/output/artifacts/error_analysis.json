@@ -1,0 +1,2186 @@
+{
+  "primary_test": {
+    "total_exact_match_errors": 3,
+    "category_counts": {
+      "label_extra_without_warning_change": 3
+    },
+    "focus_label_counts": {
+      "客人催": 1,
+      "价格敏感": 2
+    },
+    "sample_errors": [
+      {
+        "sample_id": "SYN-001904",
+        "category": "label_extra_without_warning_change",
+        "focus_label": "客人催",
+        "scenario_kind": "positive",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "用户：我后面还有安排，入住申请一直没处理完，能不能尽快处理？\n客服：收到。",
+        "true_labels": [
+          "客人催"
+        ],
+        "predicted_labels": [
+          "客人催",
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "true_warning": true,
+        "predicted_warning": true,
+        "top_probabilities": [
+          {
+            "label": "客人催",
+            "probability": 0.915592610836029
+          },
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.6345984935760498
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.07748468220233917
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-001945",
+        "category": "label_extra_without_warning_change",
+        "focus_label": "价格敏感",
+        "scenario_kind": "positive",
+        "business_line": "酒店",
+        "source_channel": "call_transcript",
+        "text": "用户：有没有更便宜的入住申请方案，我想控制成本。\n客服：我再核实一下。",
+        "true_labels": [
+          "价格敏感"
+        ],
+        "predicted_labels": [
+          "价格敏感",
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "true_warning": true,
+        "predicted_warning": true,
+        "top_probabilities": [
+          {
+            "label": "价格敏感",
+            "probability": 0.8682076334953308
+          },
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.5544277429580688
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.08197920769453049
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002044",
+        "category": "label_extra_without_warning_change",
+        "focus_label": "价格敏感",
+        "scenario_kind": "positive",
+        "business_line": "机票",
+        "source_channel": "complaint_ticket",
+        "text": "客服：请提供相关信息。\n用户：有没有更便宜的机票方案，我想控制成本。 目前记录关联的是北京的机票。",
+        "true_labels": [
+          "价格敏感"
+        ],
+        "predicted_labels": [
+          "价格敏感",
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "true_warning": true,
+        "predicted_warning": true,
+        "top_probabilities": [
+          {
+            "label": "价格敏感",
+            "probability": 0.810448408126831
+          },
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.561826765537262
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.07541822642087936
+          }
+        ]
+      }
+    ],
+    "all_error_sample_ids": [
+      "SYN-001904",
+      "SYN-001945",
+      "SYN-002044"
+    ]
+  },
+  "held_out_template_stress": {
+    "total_exact_match_errors": 0,
+    "category_counts": {},
+    "focus_label_counts": {},
+    "sample_errors": [],
+    "all_error_sample_ids": []
+  },
+  "held_out_template_stress_core": {
+    "total_exact_match_errors": 281,
+    "category_counts": {
+      "warning_false_negative": 244,
+      "label_miss_without_warning_change": 36,
+      "warning_false_positive": 1
+    },
+    "focus_label_counts": {
+      "杀熟强绑": 29,
+      "A4【用户认为当前客服服务存在问题】": 30,
+      "自身安全": 27,
+      "A3【用户认为客服没有理解他的问题】": 29,
+      "价格敏感": 29,
+      "投诉": 26,
+      "客人催": 27,
+      "【3-4分】轻度负面，失望不满": 36,
+      "信息安全": 28,
+      "电话勿扰": 19,
+      "无标签": 1
+    },
+    "sample_errors": [
+      {
+        "sample_id": "SYN-002206",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "app_chat",
+        "text": "用户：感觉沟通有点费劲，后面我自己处理吧。 这笔业务涉及广州，计划在周三使用。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.38791623711586
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.19522418081760406
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.1689794659614563
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002208",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "app_chat",
+        "text": "用户：感觉沟通有点费劲，后面我自己处理吧。 这笔业务涉及北京，计划在本周末使用。\n客服：我再核实一下。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3775305151939392
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.22204476594924927
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.2217942476272583
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002216",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "offline_case",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：感觉沟通有点费劲，后面我自己处理吧。 相关业务是入住申请。\n客服：我再核实一下。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.37353086471557617
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.09524036198854446
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.09002236276865005
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002229",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "complaint_ticket",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。 目前记录关联的是北京的房间。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3533608913421631
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.16548381745815277
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.15009233355522156
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002233",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "complaint_ticket",
+        "text": "客服：正在为您查询。\n用户：感觉沟通有点费劲，后面我自己处理吧。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.41632845997810364
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.1917666494846344
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.19000884890556335
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002234",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "火车票",
+        "source_channel": "complaint_ticket",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。 目前记录关联的是上海的改签。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.355309396982193
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.17820854485034943
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.11246476322412491
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002244",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "complaint_ticket",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.4663967490196228
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.19872945547103882
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.1974460780620575
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002249",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。 这笔业务涉及成都，计划在周一使用。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.38532838225364685
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.14537180960178375
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.13142983615398407
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002258",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "app_chat",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。 这笔业务涉及武汉，计划在周一使用。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.33350247144699097
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.1821843683719635
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.17631536722183228
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002263",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "offline_case",
+        "text": "客服：正在为您查询。\n用户：感觉沟通有点费劲，后面我自己处理吧。\n客服：我再核实一下。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.372114360332489
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.13214121758937836
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.12588094174861908
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002292",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "call_transcript",
+        "text": "用户：感觉沟通有点费劲，后面我自己处理吧。 相关业务是入住申请。\n客服：我再核实一下。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.4362146258354187
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.18669496476650238
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.18065300583839417
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002299",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "offline_case",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：感觉沟通有点费劲，后面我自己处理吧。 相关业务是行程单。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.31443703174591064
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.09905435889959335
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.09757720679044724
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002300",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "app_chat",
+        "text": "客服：正在为您查询。\n用户：感觉沟通有点费劲，后面我自己处理吧。 相关业务是航班。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.2754952311515808
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.13625553250312805
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.13308417797088623
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002325",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "app_chat",
+        "text": "客服：正在为您查询。\n用户：感觉沟通有点费劲，后面我自己处理吧。 目前记录关联的是广州的航班。\n客服：我再核实一下。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3639551103115082
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.16252779960632324
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.11681991070508957
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002332",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "complaint_ticket",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：感觉沟通有点费劲，后面我自己处理吧。 这笔业务涉及广州，计划在周五使用。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3637009561061859
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.13230733573436737
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.1278378665447235
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002374",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "call_transcript",
+        "text": "客服：正在为您查询。\n用户：感觉沟通有点费劲，后面我自己处理吧。 我是在处理行程单时遇到这个情况的。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.2823008894920349
+          },
+          {
+            "label": "投诉",
+            "probability": 0.13770703971385956
+          },
+          {
+            "label": "杀熟强绑",
+            "probability": 0.12174216657876968
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002399",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "complaint_ticket",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。\n客服：我再核实一下。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.4117484986782074
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.13644525408744812
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.13034041225910187
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002403",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "complaint_ticket",
+        "text": "用户：感觉沟通有点费劲，后面我自己处理吧。 我是在处理退款时遇到这个情况的。\n客服：我再核实一下。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.5132165551185608
+          },
+          {
+            "label": "投诉",
+            "probability": 0.1780412793159485
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.142696350812912
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002429",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "火车票",
+        "source_channel": "app_chat",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：感觉沟通有点费劲，后面我自己处理吧。 这笔业务涉及北京，计划在周三使用。\n客服：我再核实一下。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3242420256137848
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.15129397809505463
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.1043536439538002
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002464",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "app_chat",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：感觉沟通有点费劲，后面我自己处理吧。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.399955153465271
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.11494496464729309
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.1147211417555809
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002465",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "call_transcript",
+        "text": "客服：正在为您查询。\n用户：感觉沟通有点费劲，后面我自己处理吧。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3735339939594269
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.14246615767478943
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.14009758830070496
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002468",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "call_transcript",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：感觉沟通有点费劲，后面我自己处理吧。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.4434565305709839
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.1544174700975418
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.15042707324028015
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002470",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "火车票",
+        "source_channel": "app_chat",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：感觉沟通有点费劲，后面我自己处理吧。 我是在处理车次时遇到这个情况的。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3317294716835022
+          },
+          {
+            "label": "投诉",
+            "probability": 0.14154215157032013
+          },
+          {
+            "label": "杀熟强绑",
+            "probability": 0.11572621017694473
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002474",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "complaint_ticket",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。 我是在处理退票时遇到这个情况的。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3459637761116028
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.10311750322580338
+          },
+          {
+            "label": "投诉",
+            "probability": 0.09783987700939178
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002484",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "app_chat",
+        "text": "用户：感觉沟通有点费劲，后面我自己处理吧。 相关业务是航班。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.35885682702064514
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.24965369701385498
+          },
+          {
+            "label": "客人催",
+            "probability": 0.23549072444438934
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002491",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "火车票",
+        "source_channel": "complaint_ticket",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：感觉沟通有点费劲，后面我自己处理吧。 这笔业务涉及北京，计划在本周末使用。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3336925804615021
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.15142399072647095
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.132096529006958
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002502",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "机票",
+        "source_channel": "call_transcript",
+        "text": "客服：正在为您查询。\n用户：感觉沟通有点费劲，后面我自己处理吧。 目前记录关联的是武汉的航班。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3070690929889679
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.15346480906009674
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.13676764070987701
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002510",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。 目前记录关联的是上海的入住申请。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.38377782702445984
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.18578247725963593
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.15238630771636963
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002522",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "火车票",
+        "source_channel": "call_transcript",
+        "text": "客服：正在为您查询。\n用户：感觉沟通有点费劲，后面我自己处理吧。 这笔业务涉及西安，计划在本周末使用。\n客服：我再核实一下。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.2927686870098114
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.1411154866218567
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.10919157415628433
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002534",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "火车票",
+        "source_channel": "call_transcript",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。 这笔业务涉及成都，计划在下周使用。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.4404377043247223
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.18409237265586853
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.1838032603263855
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002548",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。 相关业务是酒店订单。\n客服：我再核实一下。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.31870633363723755
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.1304861158132553
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.11556247621774673
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002552",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "complaint_ticket",
+        "text": "客服：正在为您查询。\n用户：感觉沟通有点费劲，后面我自己处理吧。 我是在处理房间时遇到这个情况的。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.35677939653396606
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.20564140379428864
+          },
+          {
+            "label": "杀熟强绑",
+            "probability": 0.1726076602935791
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002573",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "火车票",
+        "source_channel": "call_transcript",
+        "text": "用户：感觉沟通有点费劲，后面我自己处理吧。 目前记录关联的是武汉的车次。\n客服：我再核实一下。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.38357362151145935
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.17332340776920319
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.17082181572914124
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002588",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。 相关业务是入住申请。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.40394437313079834
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.17073887586593628
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.16391202807426453
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002603",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "火车票",
+        "source_channel": "offline_case",
+        "text": "客服：请提供相关信息。\n用户：感觉沟通有点费劲，后面我自己处理吧。 我是在处理车次时遇到这个情况的。\n客服：收到。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3239351809024811
+          },
+          {
+            "label": "电话勿扰",
+            "probability": 0.12538954615592957
+          },
+          {
+            "label": "投诉",
+            "probability": 0.12098414450883865
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002605",
+        "category": "label_miss_without_warning_change",
+        "focus_label": "【3-4分】轻度负面，失望不满",
+        "scenario_kind": "mild_only",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "客服：正在为您查询。\n用户：感觉沟通有点费劲，后面我自己处理吧。 我是在处理退款时遇到这个情况的。",
+        "true_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [],
+        "true_warning": false,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.4541814625263214
+          },
+          {
+            "label": "投诉",
+            "probability": 0.16266752779483795
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.13904234766960144
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002186",
+        "category": "warning_false_negative",
+        "focus_label": "杀熟强绑",
+        "scenario_kind": "positive",
+        "business_line": "酒店",
+        "source_channel": "call_transcript",
+        "text": "客服：正在为您查询。\n用户：系统把会员和附加服务绑在一起卖，用户没有拒绝入口。\n客服：我再核实一下。",
+        "true_labels": [
+          "杀熟强绑"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.21675479412078857
+          },
+          {
+            "label": "杀熟强绑",
+            "probability": 0.11602529883384705
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.1016448438167572
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002187",
+        "category": "warning_false_negative",
+        "focus_label": "A4【用户认为当前客服服务存在问题】",
+        "scenario_kind": "positive",
+        "business_line": "机票",
+        "source_channel": "offline_case",
+        "text": "用户：每次都让我重复材料，却没人真正处理，这是当前服务的问题。这样反复沟通让我有点失望。 目前记录关联的是深圳的航班。\n客服：我再核实一下。",
+        "true_labels": [
+          "A4【用户认为当前客服服务存在问题】",
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.832358181476593
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.37939345836639404
+          },
+          {
+            "label": "投诉",
+            "probability": 0.18768128752708435
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002189",
+        "category": "warning_false_negative",
+        "focus_label": "自身安全",
+        "scenario_kind": "positive",
+        "business_line": "酒店",
+        "source_channel": "complaint_ticket",
+        "text": "客服：正在为您查询。\n用户：酒店走廊有人跟踪我并堵在门口，危险正在发生。\n客服：收到。",
+        "true_labels": [
+          "自身安全"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "自身安全",
+            "probability": 0.3506540358066559
+          },
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.16770978271961212
+          },
+          {
+            "label": "客人催",
+            "probability": 0.1197585016489029
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002192",
+        "category": "warning_false_negative",
+        "focus_label": "A3【用户认为客服没有理解他的问题】",
+        "scenario_kind": "positive",
+        "business_line": "酒店",
+        "source_channel": "call_transcript",
+        "text": "用户：订单信息页面已经能看到，你却一直当成没提供。 相关业务是酒店订单。\n客服：收到。",
+        "true_labels": [
+          "A3【用户认为客服没有理解他的问题】"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.26183560490608215
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.23606474697589874
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.15527048707008362
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002194",
+        "category": "warning_false_negative",
+        "focus_label": "A4【用户认为当前客服服务存在问题】",
+        "scenario_kind": "positive",
+        "business_line": "火车票",
+        "source_channel": "app_chat",
+        "text": "用户：每次都让我重复材料，却没人真正处理，这是当前服务的问题。一直没有解决，我有些不满意。\n客服：我再核实一下。",
+        "true_labels": [
+          "A4【用户认为当前客服服务存在问题】",
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.8880080580711365
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.3985652029514313
+          },
+          {
+            "label": "投诉",
+            "probability": 0.3067644238471985
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002195",
+        "category": "warning_false_negative",
+        "focus_label": "价格敏感",
+        "scenario_kind": "positive",
+        "business_line": "火车票",
+        "source_channel": "offline_case",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：我对价格比较敏感，能否换成更经济的组合？一直没有解决，我有些不满意。 相关业务是改签。",
+        "true_labels": [
+          "价格敏感",
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.8809031248092651
+          },
+          {
+            "label": "客人催",
+            "probability": 0.28886306285858154
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.2781997621059418
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002196",
+        "category": "warning_false_negative",
+        "focus_label": "杀熟强绑",
+        "scenario_kind": "positive",
+        "business_line": "火车票",
+        "source_channel": "app_chat",
+        "text": "用户：系统把会员和附加服务绑在一起卖，用户没有拒绝入口。 目前记录关联的是北京的火车票。",
+        "true_labels": [
+          "杀熟强绑"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3205859065055847
+          },
+          {
+            "label": "杀熟强绑",
+            "probability": 0.2191980630159378
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.17917916178703308
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002197",
+        "category": "warning_false_negative",
+        "focus_label": "投诉",
+        "scenario_kind": "positive",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "客服：请提供相关信息。\n用户：我要对本次订单处理发起正式申诉和投诉。 相关业务是房间。\n客服：收到。",
+        "true_labels": [
+          "投诉"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "投诉",
+            "probability": 0.3554587662220001
+          },
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.23055937886238098
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.11089859157800674
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002198",
+        "category": "warning_false_negative",
+        "focus_label": "价格敏感",
+        "scenario_kind": "positive",
+        "business_line": "机票",
+        "source_channel": "complaint_ticket",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：我对价格比较敏感，能否换成更经济的组合？\n客服：收到。",
+        "true_labels": [
+          "价格敏感"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3711434602737427
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.1584225744009018
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.11934249848127365
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002200",
+        "category": "warning_false_negative",
+        "focus_label": "杀熟强绑",
+        "scenario_kind": "positive",
+        "business_line": "火车票",
+        "source_channel": "complaint_ticket",
+        "text": "用户：系统把会员和附加服务绑在一起卖，用户没有拒绝入口。 相关业务是退票。\n客服：收到。",
+        "true_labels": [
+          "杀熟强绑"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.25136253237724304
+          },
+          {
+            "label": "杀熟强绑",
+            "probability": 0.1466834396123886
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.12813840806484222
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002201",
+        "category": "warning_false_negative",
+        "focus_label": "价格敏感",
+        "scenario_kind": "positive",
+        "business_line": "机票",
+        "source_channel": "app_chat",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：我对价格比较敏感，能否换成更经济的组合？ 目前记录关联的是西安的机票。",
+        "true_labels": [
+          "价格敏感"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.28955501317977905
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.20417948067188263
+          },
+          {
+            "label": "杀熟强绑",
+            "probability": 0.11306951940059662
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002203",
+        "category": "warning_false_negative",
+        "focus_label": "价格敏感",
+        "scenario_kind": "positive",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：我对价格比较敏感，能否换成更经济的组合？ 目前记录关联的是深圳的酒店订单。\n客服：收到。",
+        "true_labels": [
+          "价格敏感"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3575505018234253
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.11674321442842484
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.1085902601480484
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002204",
+        "category": "warning_false_negative",
+        "focus_label": "客人催",
+        "scenario_kind": "positive",
+        "business_line": "火车票",
+        "source_channel": "complaint_ticket",
+        "text": "客服：请提供相关信息。\n用户：相关申请一直显示处理中，请给一个明确完成时间，我的后续行程被卡住了。一直没有解决，我有些不满意。 我是在处理车次时遇到这个情况的。\n客服：收到。",
+        "true_labels": [
+          "客人催",
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.8126779198646545
+          },
+          {
+            "label": "客人催",
+            "probability": 0.27756279706954956
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.1811799556016922
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002205",
+        "category": "warning_false_negative",
+        "focus_label": "投诉",
+        "scenario_kind": "positive",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "客服：请提供相关信息。\n用户：我要对本次订单处理发起正式申诉和投诉。一直没有解决，我有些不满意。 这笔业务涉及成都，计划在周三使用。\n客服：收到。",
+        "true_labels": [
+          "投诉",
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.8270126581192017
+          },
+          {
+            "label": "投诉",
+            "probability": 0.29237163066864014
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.16134323179721832
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002209",
+        "category": "warning_false_negative",
+        "focus_label": "A3【用户认为客服没有理解他的问题】",
+        "scenario_kind": "positive",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "用户：订单信息页面已经能看到，你却一直当成没提供。",
+        "true_labels": [
+          "A3【用户认为客服没有理解他的问题】"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.3878052234649658
+          },
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.3537461757659912
+          },
+          {
+            "label": "客人催",
+            "probability": 0.3049830496311188
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002211",
+        "category": "warning_false_negative",
+        "focus_label": "价格敏感",
+        "scenario_kind": "positive",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：我对价格比较敏感，能否换成更经济的组合？ 我是在处理入住申请时遇到这个情况的。\n客服：收到。",
+        "true_labels": [
+          "价格敏感"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.28027889132499695
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.1173785850405693
+          },
+          {
+            "label": "投诉",
+            "probability": 0.08286736160516739
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002212",
+        "category": "warning_false_negative",
+        "focus_label": "A4【用户认为当前客服服务存在问题】",
+        "scenario_kind": "positive",
+        "business_line": "机票",
+        "source_channel": "call_transcript",
+        "text": "客服：请提供相关信息。\n用户：每次都让我重复材料，却没人真正处理，这是当前服务的问题。 相关业务是行程单。\n客服：我再核实一下。",
+        "true_labels": [
+          "A4【用户认为当前客服服务存在问题】"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.22964367270469666
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.21366429328918457
+          },
+          {
+            "label": "杀熟强绑",
+            "probability": 0.08292344212532043
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002213",
+        "category": "warning_false_negative",
+        "focus_label": "自身安全",
+        "scenario_kind": "positive",
+        "business_line": "机票",
+        "source_channel": "app_chat",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：酒店走廊有人跟踪我并堵在门口，危险正在发生。 这笔业务涉及北京，计划在国庆前使用。\n客服：我再核实一下。",
+        "true_labels": [
+          "自身安全"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "自身安全",
+            "probability": 0.19602824747562408
+          },
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.1765775829553604
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.12422487884759903
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002214",
+        "category": "warning_false_negative",
+        "focus_label": "信息安全",
+        "scenario_kind": "positive",
+        "business_line": "火车票",
+        "source_channel": "call_transcript",
+        "text": "客服：请提供相关信息。\n用户：订单详情出现在别人的账号里，请按信息安全事件处理。 目前记录关联的是西安的车次。\n客服：收到。",
+        "true_labels": [
+          "信息安全"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.18664677441120148
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.1247594803571701
+          },
+          {
+            "label": "自身安全",
+            "probability": 0.1089993566274643
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002218",
+        "category": "warning_false_negative",
+        "focus_label": "A4【用户认为当前客服服务存在问题】",
+        "scenario_kind": "positive",
+        "business_line": "火车票",
+        "source_channel": "call_transcript",
+        "text": "客服：请提供相关信息。\n用户：每次都让我重复材料，却没人真正处理，这是当前服务的问题。一直没有解决，我有些不满意。 相关业务是火车票。\n客服：我再核实一下。",
+        "true_labels": [
+          "A4【用户认为当前客服服务存在问题】",
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "predicted_labels": [
+          "【3-4分】轻度负面，失望不满"
+        ],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.8131108283996582
+          },
+          {
+            "label": "A4【用户认为当前客服服务存在问题】",
+            "probability": 0.214311882853508
+          },
+          {
+            "label": "客人催",
+            "probability": 0.16499154269695282
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002220",
+        "category": "warning_false_negative",
+        "focus_label": "杀熟强绑",
+        "scenario_kind": "positive",
+        "business_line": "酒店",
+        "source_channel": "app_chat",
+        "text": "客服：您好，请问有什么可以帮您？\n用户：系统把会员和附加服务绑在一起卖，用户没有拒绝入口。 我是在处理酒店订单时遇到这个情况的。\n客服：收到。",
+        "true_labels": [
+          "杀熟强绑"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.1914157122373581
+          },
+          {
+            "label": "杀熟强绑",
+            "probability": 0.10057047009468079
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.0959797352552414
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002221",
+        "category": "warning_false_negative",
+        "focus_label": "A3【用户认为客服没有理解他的问题】",
+        "scenario_kind": "positive",
+        "business_line": "火车票",
+        "source_channel": "app_chat",
+        "text": "用户：订单信息页面已经能看到，你却一直当成没提供。 相关业务是车次。\n客服：我再核实一下。",
+        "true_labels": [
+          "A3【用户认为客服没有理解他的问题】"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.310699999332428
+          },
+          {
+            "label": "A3【用户认为客服没有理解他的问题】",
+            "probability": 0.19108574092388153
+          },
+          {
+            "label": "信息安全",
+            "probability": 0.15522007644176483
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002222",
+        "category": "warning_false_negative",
+        "focus_label": "信息安全",
+        "scenario_kind": "positive",
+        "business_line": "火车票",
+        "source_channel": "app_chat",
+        "text": "客服：正在为您查询。\n用户：订单详情出现在别人的账号里，请按信息安全事件处理。 目前记录关联的是西安的退票。",
+        "true_labels": [
+          "信息安全"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.16390930116176605
+          },
+          {
+            "label": "自身安全",
+            "probability": 0.15098506212234497
+          },
+          {
+            "label": "客人催",
+            "probability": 0.12346998602151871
+          }
+        ]
+      },
+      {
+        "sample_id": "SYN-002223",
+        "category": "warning_false_negative",
+        "focus_label": "电话勿扰",
+        "scenario_kind": "positive",
+        "business_line": "火车票",
+        "source_channel": "complaint_ticket",
+        "text": "客服：正在为您查询。\n用户：刚挂掉就是因为不便接听，请终止本次电话联系。 联系号码是[PHONE]，订单ORD-526082。 这笔业务涉及上海，计划在下周使用。\n客服：我再核实一下。",
+        "true_labels": [
+          "电话勿扰"
+        ],
+        "predicted_labels": [],
+        "true_warning": true,
+        "predicted_warning": false,
+        "top_probabilities": [
+          {
+            "label": "电话勿扰",
+            "probability": 0.35596805810928345
+          },
+          {
+            "label": "【3-4分】轻度负面，失望不满",
+            "probability": 0.2546798288822174
+          },
+          {
+            "label": "价格敏感",
+            "probability": 0.1282726377248764
+          }
+        ]
+      }
+    ],
+    "all_error_sample_ids": [
+      "SYN-002206",
+      "SYN-002208",
+      "SYN-002216",
+      "SYN-002229",
+      "SYN-002233",
+      "SYN-002234",
+      "SYN-002244",
+      "SYN-002249",
+      "SYN-002258",
+      "SYN-002263",
+      "SYN-002292",
+      "SYN-002299",
+      "SYN-002300",
+      "SYN-002325",
+      "SYN-002332",
+      "SYN-002374",
+      "SYN-002399",
+      "SYN-002403",
+      "SYN-002429",
+      "SYN-002464",
+      "SYN-002465",
+      "SYN-002468",
+      "SYN-002470",
+      "SYN-002474",
+      "SYN-002484",
+      "SYN-002491",
+      "SYN-002502",
+      "SYN-002510",
+      "SYN-002522",
+      "SYN-002534",
+      "SYN-002548",
+      "SYN-002552",
+      "SYN-002573",
+      "SYN-002588",
+      "SYN-002603",
+      "SYN-002605",
+      "SYN-002186",
+      "SYN-002187",
+      "SYN-002189",
+      "SYN-002192",
+      "SYN-002194",
+      "SYN-002195",
+      "SYN-002196",
+      "SYN-002197",
+      "SYN-002198",
+      "SYN-002200",
+      "SYN-002201",
+      "SYN-002203",
+      "SYN-002204",
+      "SYN-002205",
+      "SYN-002209",
+      "SYN-002211",
+      "SYN-002212",
+      "SYN-002213",
+      "SYN-002214",
+      "SYN-002218",
+      "SYN-002220",
+      "SYN-002221",
+      "SYN-002222",
+      "SYN-002223",
+      "SYN-002226",
+      "SYN-002231",
+      "SYN-002232",
+      "SYN-002236",
+      "SYN-002237",
+      "SYN-002238",
+      "SYN-002239",
+      "SYN-002240",
+      "SYN-002241",
+      "SYN-002243",
+      "SYN-002245",
+      "SYN-002246",
+      "SYN-002248",
+      "SYN-002250",
+      "SYN-002252",
+      "SYN-002253",
+      "SYN-002254",
+      "SYN-002256",
+      "SYN-002257",
+      "SYN-002259",
+      "SYN-002261",
+      "SYN-002264",
+      "SYN-002265",
+      "SYN-002268",
+      "SYN-002270",
+      "SYN-002271",
+      "SYN-002274",
+      "SYN-002275",
+      "SYN-002277",
+      "SYN-002281",
+      "SYN-002283",
+      "SYN-002287",
+      "SYN-002289",
+      "SYN-002290",
+      "SYN-002291",
+      "SYN-002293",
+      "SYN-002295",
+      "SYN-002296",
+      "SYN-002298",
+      "SYN-002301",
+      "SYN-002303",
+      "SYN-002306",
+      "SYN-002308",
+      "SYN-002309",
+      "SYN-002310",
+      "SYN-002311",
+      "SYN-002313",
+      "SYN-002314",
+      "SYN-002317",
+      "SYN-002318",
+      "SYN-002319",
+      "SYN-002321",
+      "SYN-002324",
+      "SYN-002329",
+      "SYN-002330",
+      "SYN-002331",
+      "SYN-002333",
+      "SYN-002334",
+      "SYN-002335",
+      "SYN-002337",
+      "SYN-002338",
+      "SYN-002342",
+      "SYN-002343",
+      "SYN-002344",
+      "SYN-002346",
+      "SYN-002349",
+      "SYN-002350",
+      "SYN-002351",
+      "SYN-002353",
+      "SYN-002355",
+      "SYN-002356",
+      "SYN-002357",
+      "SYN-002358",
+      "SYN-002360",
+      "SYN-002364",
+      "SYN-002367",
+      "SYN-002368",
+      "SYN-002371",
+      "SYN-002372",
+      "SYN-002373",
+      "SYN-002375",
+      "SYN-002376",
+      "SYN-002377",
+      "SYN-002378",
+      "SYN-002379",
+      "SYN-002381",
+      "SYN-002382",
+      "SYN-002384",
+      "SYN-002385",
+      "SYN-002386",
+      "SYN-002388",
+      "SYN-002389",
+      "SYN-002390",
+      "SYN-002391",
+      "SYN-002392",
+      "SYN-002393",
+      "SYN-002396",
+      "SYN-002401",
+      "SYN-002402",
+      "SYN-002405",
+      "SYN-002406",
+      "SYN-002407",
+      "SYN-002408",
+      "SYN-002410",
+      "SYN-002411",
+      "SYN-002414",
+      "SYN-002415",
+      "SYN-002416",
+      "SYN-002417",
+      "SYN-002419",
+      "SYN-002420",
+      "SYN-002421",
+      "SYN-002422",
+      "SYN-002423",
+      "SYN-002424",
+      "SYN-002425",
+      "SYN-002428",
+      "SYN-002430",
+      "SYN-002431",
+      "SYN-002432",
+      "SYN-002433",
+      "SYN-002434",
+      "SYN-002435",
+      "SYN-002436",
+      "SYN-002441",
+      "SYN-002443",
+      "SYN-002445",
+      "SYN-002446",
+      "SYN-002447",
+      "SYN-002448",
+      "SYN-002449",
+      "SYN-002450",
+      "SYN-002451",
+      "SYN-002452",
+      "SYN-002454",
+      "SYN-002457",
+      "SYN-002459",
+      "SYN-002462",
+      "SYN-002469",
+      "SYN-002477",
+      "SYN-002478",
+      "SYN-002479",
+      "SYN-002481",
+      "SYN-002482",
+      "SYN-002483",
+      "SYN-002485",
+      "SYN-002486",
+      "SYN-002489",
+      "SYN-002492",
+      "SYN-002493",
+      "SYN-002495",
+      "SYN-002497",
+      "SYN-002498",
+      "SYN-002501",
+      "SYN-002503",
+      "SYN-002504",
+      "SYN-002505",
+      "SYN-002506",
+      "SYN-002507",
+      "SYN-002509",
+      "SYN-002512",
+      "SYN-002514",
+      "SYN-002517",
+      "SYN-002518",
+      "SYN-002521",
+      "SYN-002524",
+      "SYN-002525",
+      "SYN-002526",
+      "SYN-002527",
+      "SYN-002529",
+      "SYN-002530",
+      "SYN-002531",
+      "SYN-002533",
+      "SYN-002535",
+      "SYN-002536",
+      "SYN-002541",
+      "SYN-002542",
+      "SYN-002545",
+      "SYN-002546",
+      "SYN-002547",
+      "SYN-002551",
+      "SYN-002556",
+      "SYN-002558",
+      "SYN-002562",
+      "SYN-002563",
+      "SYN-002564",
+      "SYN-002565",
+      "SYN-002566",
+      "SYN-002567",
+      "SYN-002568",
+      "SYN-002569",
+      "SYN-002570",
+      "SYN-002572",
+      "SYN-002577",
+      "SYN-002578",
+      "SYN-002582",
+      "SYN-002583",
+      "SYN-002584",
+      "SYN-002585",
+      "SYN-002586",
+      "SYN-002589",
+      "SYN-002590",
+      "SYN-002591",
+      "SYN-002592",
+      "SYN-002594",
+      "SYN-002596",
+      "SYN-002598",
+      "SYN-002599",
+      "SYN-002600",
+      "SYN-002601",
+      "SYN-002604",
+      "SYN-002606",
+      "SYN-002607",
+      "SYN-002608",
+      "SYN-002609",
+      "SYN-002611",
+      "SYN-002612",
+      "SYN-002614",
+      "SYN-002615",
+      "SYN-002616",
+      "SYN-002361"
+    ]
+  }
+}

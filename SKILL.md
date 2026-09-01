@@ -1,11 +1,25 @@
 ---
 name: evoskill
-description: Analyze reviewed multi-label warning evaluation workbooks and evolve, validate, version, and publish the current warning-classification prompt through auditable Bad Case attribution. Use when asked to inspect run results, recalculate warning metrics, diagnose FN or FP, improve recall or precision, structurally merge prompt rules, validate candidate knowledge, or publish an optimized prompt. Do not use to rewrite locked Ground Truth or let the model decide warning directly.
+description: Analyze reviewed multi-label warning workbooks and evolve, validate, compile, and version warning rules through auditable Bad Case attribution and structured human adjudication. Use when asked to inspect results, diagnose FN/FP, improve recall or precision, validate candidates, internalize adjudications, compile active/pending rule assets, or prepare a governed prompt release. Do not use to rewrite locked Ground Truth, let the model decide warning directly, or bypass release approval.
 ---
 
 # EVOSkill
 
 Improve the warning-label system as a controlled evaluation and prompt-evolution loop. Preserve reviewed labels, isolate data from instructions, make the smallest evidence-backed rule change, and leave a reproducible version trail.
+
+## Modular pipeline routing
+
+This root skill remains the backward-compatible full-loop entry. Prefer the scoped skill whose description matches the current stage:
+
+- For a multi-stage run, resume, or audit, read [the pipeline orchestrator](skills/evoskill-pipeline/SKILL.md).
+- For overlapping labels, cross-module definitions, or scenario actions, read [intent taxonomy](skills/warning-intent-taxonomy/SKILL.md).
+- For workbook eligibility, deterministic metrics, data isolation, or FN/FP extraction, read [run evaluation](skills/warning-run-evaluation/SKILL.md).
+- For evidence attribution, failure mechanisms, Gap clusters, or candidate generation, read [Bad Case diagnosis](skills/warning-badcase-diagnosis/SKILL.md).
+- For human acceptance, rule boundaries, Hard Negatives, or protected capabilities, read [adjudication](skills/warning-adjudication/SKILL.md).
+- For targeted/full regression, stale-result invalidation, or active/pending compilation, read [rule regression](skills/warning-rule-regression/SKILL.md).
+- For shadow traffic, gray rollout, monitoring, approval, or rollback, read [release governance](skills/warning-release-governance/SKILL.md).
+
+Do not load every stage for a narrow request. Each stage owns an explicit input/output gate, and the pipeline must stop rather than invent a missing human decision, model result, or release approval.
 
 ## Non-negotiable invariants
 
@@ -22,7 +36,10 @@ Improve the warning-label system as a controlled evaluation and prompt-evolution
 4. The label model outputs only `{"判断的标签":[...]}`. Do not ask it to output warning status or a reason.
 5. `模型认为是否预警` and `模型判断是否准确` are audit fields, not formal metric truth. Recompute warning and correctness from reviewed labels and normalized model labels.
 6. Human annotation reasons are post-prediction evidence for attribution. Never place them in the label model input.
-7. Candidate rules are not production rules until they pass human review, conflict checks, targeted regression, and full regression.
+7. A human `是否采纳=是` decision is necessary but not sufficient. Before automation, require a valid rule level and scope, explicit necessary and excluded conditions, a protected capability, locatable positive and Hard Negative anchors, an auditor, and an adjudication version.
+8. Bind regression to the exact adjudication content. If any governed candidate or adjudication field changes after regression, invalidate the old result and rerun it.
+9. Candidate and compiled rules are not production rules. Only structurally complete, independently supported, zero-regression rules may enter `active_rules.json`; production promotion still requires protection/frozen-set evidence and release approval.
+10. Reuse exact successful Case adjudications by Case ID, target labels, and covering active rule. Reused Cases remain regression anchors; semantic similarity alone never grants automatic coverage.
 
 ## Load only the references needed
 
@@ -30,6 +47,7 @@ Improve the warning-label system as a controlled evaluation and prompt-evolution
 - For prompt-rule changes, first read [docs/v5.4召回优先优化设计.md](docs/v5.4召回优先优化设计.md), then read the selected baseline prompt and [prompts/CHANGELOG.md](prompts/CHANGELOG.md).
 - For CLI execution or code changes, read the relevant section of [README.md](README.md) and use `python .\关键词预警资料迭代_单文件版.py --help`. Do not load the full implementation unless the task requires changing it.
 - For knowledge candidates, read only the relevant files under `knowledge/`; do not load every label or template by default.
+- For adjudication compilation, rule states, JSON fields, or publisher routing, read [rules/README.md](rules/README.md) and [rules/schema.json](rules/schema.json).
 
 ## Choose the operating mode
 
@@ -98,17 +116,34 @@ Run validation in increasing scope:
 
 For the current recall-first iteration, use the acceptance targets documented in the design reference. Treat them as gates, not promises.
 
+### Internalize a human adjudication
+
+Use this mode when an accepted candidate must become a reusable, machine-readable rule asset.
+
+1. Ensure old workbooks have the structured adjudication columns. The CLI may migrate missing columns in place, but the human must still fill the new values.
+2. Require distinct, locatable positive Case IDs and at least one locatable Hard Negative. Count independent evidence by `session_id/keyid`, not by repeated rows from the same conversation.
+3. Run candidate regression after the final adjudication edit. Record the candidate IDs, regression version, zero-regression conclusion, and adjudication-content SHA-256.
+4. Compile with `--compile-approved-rules`. Inspect `规则注册表`, `规则回归样例`, and `裁决复用索引`; do not infer readiness from `是否采纳` alone.
+5. Route by `自动化状态`:
+   - `可晋级`: export to `active_rules.json` for the next release stage;
+   - `待回归`: rerun the exact current adjudication;
+   - `阻断`: resolve the recorded structural or evidence issue;
+   - `人工保留`: never auto-publish.
+6. Keep `提示词规则`, `确定性代码`, and `检索示例` as separate deployment targets. With `--compiled-prompt-output`, the compiler may merge only active prompt-level rules into a new candidate Prompt and emit a manifest; it never overwrites the baseline/live Prompt, code, or retrieval store.
+7. Reuse rows marked `复用` only when the same successful rule covers every exact support Case ID and target label. Partial or semantically similar new Cases still require adjudication.
+
 ### Version and publish
 
 For every prompt optimization:
 
-1. Keep unconfirmed drafts under ignored `prompts/private/`.
-2. Create a new immutable file under `prompts/versions/`; never overwrite a published version.
-3. Modify the relevant sections of [docs/v5.4召回优先优化设计.md](docs/v5.4召回优先优化设计.md) so the document matches the final structure. Do not mechanically append another independent rule layer.
-4. Add a new entry to [prompts/CHANGELOG.md](prompts/CHANGELOG.md) with baseline metrics, exact additions/deletions, protection boundaries, file hashes, validation status, and later the measured results.
-5. Update this `SKILL.md` only when a reusable invariant, routing rule, or evolution workflow changes. Keep the full label catalog in the versioned prompt rather than duplicating it here.
-6. Run the repository tests and the skill validator.
-7. If the user requested upload or publication, stage only intended files, preserve unrelated work, commit, and push the current branch. Otherwise leave the verified local artifacts without external mutation.
+1. Start from `active_rules.json`, then run the protection and frozen-set gates required for the intended release. `可晋级` means ready for that next stage, not already online.
+2. Keep unconfirmed drafts under ignored `prompts/private/`.
+3. Create a new immutable file under `prompts/versions/`; never overwrite a published version.
+4. Modify the relevant sections of [docs/v5.4召回优先优化设计.md](docs/v5.4召回优先优化设计.md) so the document matches the final structure. Do not mechanically append another independent rule layer.
+5. Add a new entry to [prompts/CHANGELOG.md](prompts/CHANGELOG.md) with baseline metrics, exact additions/deletions, protection boundaries, file hashes, validation status, and later the measured results.
+6. Update this `SKILL.md` only when a reusable invariant, routing rule, or evolution workflow changes. Keep the full label catalog in the versioned prompt rather than duplicating it here.
+7. Run the repository tests and the skill validator.
+8. If the user requested upload or publication, stage only intended files, preserve unrelated work, commit, and push the current branch. Otherwise leave the verified local artifacts without external mutation.
 
 ## Repository safety
 
@@ -125,5 +160,6 @@ Lead with the outcome. Include:
 - exact files changed;
 - material rule additions, deletions, and conflict resolutions;
 - static and offline test results;
+- compiled-rule counts by `可晋级` / `待回归` / `阻断` / `人工保留` when compilation ran;
 - measured regression metrics, or an explicit statement that model regression remains pending;
 - commit and remote branch when publication was requested.

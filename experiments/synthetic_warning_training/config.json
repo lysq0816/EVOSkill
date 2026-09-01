@@ -1,0 +1,79 @@
+{
+  "project_name": "EVOSkill 关键词预警多标签分类模拟训练",
+  "experiment_id": "EVOSIM-20260901-R3.1",
+  "experiment_date": "2026-09-01",
+  "timezone": "Asia/Shanghai",
+  "random_seed": 20260901,
+  "simulation_only": true,
+  "labels": [
+    "客人催",
+    "A3【用户认为客服没有理解他的问题】",
+    "A4【用户认为当前客服服务存在问题】",
+    "投诉",
+    "自身安全",
+    "信息安全",
+    "杀熟强绑",
+    "电话勿扰",
+    "价格敏感",
+    "【3-4分】轻度负面，失望不满"
+  ],
+  "non_warning_labels": [
+    "【3-4分】轻度负面，失望不满"
+  ],
+  "data": {
+    "positive_samples_per_label": 180,
+    "hard_negative_samples_per_focus_label": 60,
+    "mild_negative_only_samples": 240,
+    "neutral_samples": 300,
+    "duplicate_records": 180,
+    "empty_or_short_records": 36,
+    "unreviewed_records": 24,
+    "conflict_records": 24,
+    "split_strategy": "temporal_stratified_within_semantic_template",
+    "primary_template_indices": [0, 1, 2, 3, 4],
+    "stress_template_indices": [5],
+    "split_ratios": {
+      "train": 0.70,
+      "validation": 0.15,
+      "test": 0.15
+    }
+  },
+  "vectorizer": {
+    "analyzer": "character",
+    "ngram_range": [2, 4],
+    "min_document_frequency": 2,
+    "max_features": 10000,
+    "business_indicator_features": true,
+    "sublinear_term_frequency": true,
+    "l2_normalize": true
+  },
+  "training": {
+    "optimizer": "Adam",
+    "batch_size": 128,
+    "max_epochs": 80,
+    "early_stopping_patience": 12,
+    "positive_weight_cap": 3.0,
+    "validation_warning_recall_floor": 0.95,
+    "logistic_candidates": [
+      {"name": "lr_a", "learning_rate": 0.005, "l2": 0.00010},
+      {"name": "lr_b", "learning_rate": 0.002, "l2": 0.00005},
+      {"name": "lr_c", "learning_rate": 0.003, "l2": 0.00025}
+    ],
+    "naive_bayes_alpha": 1.0,
+    "threshold_grid": {"start": 0.20, "stop": 0.80, "step": 0.02}
+  },
+  "model_selection": {
+    "warning_f1_weight": 0.40,
+    "macro_f1_weight": 0.35,
+    "exact_match_weight": 0.15,
+    "warning_recall_weight": 0.10,
+    "minimum_warning_recall": 0.90,
+    "near_tie_margin": 0.001
+  },
+  "operational_policy": {
+    "core_confidence_floor": 0.55,
+    "negation_veto_version": "v1",
+    "taxonomy_guard_version": "v1",
+    "status": "post_mitigation_diagnostic"
+  }
+}

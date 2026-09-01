@@ -1,0 +1,6 @@
+__pycache__/
+trial_*/
+qa/
+/artifacts/
+/data/
+/figures/

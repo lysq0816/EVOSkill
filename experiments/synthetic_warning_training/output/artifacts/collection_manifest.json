@@ -1,0 +1,125 @@
+{
+  "experiment_id": "EVOSIM-20260901-R3.1",
+  "simulation_disclaimer": "全部记录为合成模板与槽位组合，不含真实客户会话。",
+  "funnel": {
+    "raw_candidates": 2964,
+    "reviewed_eligible": 2916,
+    "quality_and_schema_pass": 2880,
+    "deduplicated_final": 2616
+  },
+  "rejection_counts": {
+    "non_reviewed_or_conflict": 48,
+    "quality": 36,
+    "invalid_label": 0,
+    "exact_duplicate": 264
+  },
+  "raw_review_status": {
+    "reviewed": 2916,
+    "unreviewed": 24,
+    "conflict": 24
+  },
+  "pii_masked_records": 136,
+  "split_counts": {
+    "train": 1534,
+    "validation": 323,
+    "test": 327,
+    "stress": 432
+  },
+  "label_counts_by_split": {
+    "train": {
+      "客人催": 108,
+      "A3【用户认为客服没有理解他的问题】": 109,
+      "A4【用户认为当前客服服务存在问题】": 106,
+      "投诉": 110,
+      "自身安全": 108,
+      "信息安全": 105,
+      "杀熟强绑": 107,
+      "电话勿扰": 107,
+      "价格敏感": 110,
+      "【3-4分】轻度负面，失望不满": 406
+    },
+    "validation": {
+      "客人催": 20,
+      "A3【用户认为客服没有理解他的问题】": 20,
+      "A4【用户认为当前客服服务存在问题】": 20,
+      "投诉": 20,
+      "自身安全": 18,
+      "信息安全": 16,
+      "杀熟强绑": 19,
+      "电话勿扰": 20,
+      "价格敏感": 19,
+      "【3-4分】轻度负面，失望不满": 82
+    },
+    "test": {
+      "客人催": 20,
+      "A3【用户认为客服没有理解他的问题】": 20,
+      "A4【用户认为当前客服服务存在问题】": 19,
+      "投诉": 20,
+      "自身安全": 19,
+      "信息安全": 18,
+      "杀熟强绑": 19,
+      "电话勿扰": 20,
+      "价格敏感": 20,
+      "【3-4分】轻度负面，失望不满": 71
+    },
+    "stress": {
+      "客人催": 29,
+      "A3【用户认为客服没有理解他的问题】": 29,
+      "A4【用户认为当前客服服务存在问题】": 30,
+      "投诉": 30,
+      "自身安全": 29,
+      "信息安全": 28,
+      "杀熟强绑": 29,
+      "电话勿扰": 27,
+      "价格敏感": 29,
+      "【3-4分】轻度负面，失望不满": 109
+    }
+  },
+  "warning_counts_by_split": {
+    "train": {
+      "warning": 970,
+      "non_warning": 564
+    },
+    "validation": {
+      "warning": 172,
+      "non_warning": 151
+    },
+    "test": {
+      "warning": 175,
+      "non_warning": 152
+    },
+    "stress": {
+      "warning": 260,
+      "non_warning": 172
+    }
+  },
+  "source_channel_counts": {
+    "app_chat": 1285,
+    "call_transcript": 610,
+    "complaint_ticket": 437,
+    "offline_case": 284
+  },
+  "business_line_counts": {
+    "酒店": 885,
+    "火车票": 885,
+    "机票": 846
+  },
+  "isolation_and_coverage_checks": {
+    "semantic_template_groups_crossing_primary_splits": 100,
+    "stress_template_groups_crossing_primary_splits": 0,
+    "exact_records_crossing_splits": 0,
+    "sessions_crossing_splits": 0
+  },
+  "model_input_fields": [
+    "text"
+  ],
+  "excluded_from_model_input": [
+    "review_labels",
+    "warning",
+    "label_rationale",
+    "review_status",
+    "focus_label",
+    "scenario_kind",
+    "template_group"
+  ]
+}

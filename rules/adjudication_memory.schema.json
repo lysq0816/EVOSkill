@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/evoskill/adjudication-memory.schema.json",
+  "title": "EVOSkill adjudication memory",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "case_id",
+      "session_key",
+      "coverage_type",
+      "rule_id",
+      "source_candidate_id",
+      "target_labels",
+      "expected_constraint",
+      "reviewer",
+      "adjudication_version",
+      "regression_version",
+      "reuse_status",
+      "content_sha256"
+    ],
+    "properties": {
+      "case_id": {"type": "string", "minLength": 1},
+      "session_key": {"type": "string"},
+      "coverage_type": {"enum": ["正向锚点", "Hard Negative"]},
+      "rule_id": {"type": "string", "pattern": "^RULE-[0-9a-f]{12}$"},
+      "source_candidate_id": {"type": "string", "minLength": 1},
+      "target_labels": {"type": "string", "minLength": 1},
+      "expected_constraint": {"type": "string", "minLength": 1},
+      "reviewer": {"type": "string", "minLength": 1},
+      "adjudication_version": {"type": "string", "minLength": 1},
+      "regression_version": {"type": "string", "minLength": 1},
+      "reuse_status": {"const": "可复用"},
+      "content_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    }
+  }
+}
